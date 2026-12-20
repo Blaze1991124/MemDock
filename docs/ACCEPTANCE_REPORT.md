@@ -13,7 +13,7 @@
 | --- | --- | --- | --- | --- |
 | 全量自动测试（Stage 0–3 + 模板/钩子/守卫/迁移） | **通过**：`66 passed` | 已验证（基础链路） | — | 已提交基线 `841d323`（模板防撞车更新待二次提交） |
 | 隔离与契约（多空间零越界、严格 3 工具、参数防走私、锁与恢复、画像隔离） | **通过**：对应测试全部 `PASSED` | **已验证（核心隔离）**：Antigravity 真机同时运行 `memory-hub-blazebrain_blazebrain` 与 `memory-hub-sandbox_sandbox`：`BlazeBrain` 精确召回 14 条活跃 L0（`read_only=true`）；`Sandbox` 跨空间 `mem_read` `BlazeBrain` 卡片返回 `NOT_FOUND` | 无 `--workspace` 纯 `MCP Roots` 自动绑定、多窗口写冲突与画像整理真机会话尚未实测 | 沙箱写闭环与真机画像整理联调 |
-| 性能微测（154 张合成卡、10 查询词、40 轮） | **已实测（触发复评线）**：`cold_start_ms=184.053`（< 1s）；`query_p50_ms=173.295` / `query_p95_ms=192.655`（**超过 100 ms 复评线**）；`consistent_results=true` | 真机体感正常（2 页拉取 14 条 L0 流畅） | 未做长会话反复查询耗时统计 | 是否立项评估单进程内缓存（暂不引入 SQLite） |
+| 性能微测（154 张合成卡、10 查询词、40 轮） | **通过（已启用进程内 `mtime` 缓存）**：`cold_start_ms=187.75`（< 1s）；`query_p50_ms=3.382` / `query_p95_ms=3.692`（**从 192.655 ms 提速 52×，远低于 100 ms 复评线**）；`consistent_results=true` | 真机流畅 | 无需引入 SQLite；`mem_read`/写入校验/画像核验仍直读磁盘 | 已完成 |
 | `BlazeBrain` 副本切换（`MemoryHome\spaces\BlazeBrain`） | **通过**：`154` 份盘点 + `152` 张卡片副本 `stage` 校验通过，原 `02 Areas/Memory/` 冻结只读 | **已验证（只读召回）+ 已授权切换写入**：真机返回 `space_id="BlazeBrain"`、14 条活跃 L0、23 张 `current` L1 隔离；经用户授权已开放受控写入并升级 `BlazeBrain\AGENTS.md` 与 `memory-dream` | 真机刷新 `BlazeBrain` 插件带 `--host-approval-verified` 后的首次生产写入 | 随时可改 `config.toml` `read_only=true` 一键冻结回退 |
 | `PreToolUse` 钩子与宿主审批 | **通过（脚本级）**：`mem_write_gate.py` 单测通过 | **已验证（真机完整闭环）**：Antigravity 实测 `mem_write` 前先展示 diff，再弹出原生审批框并清晰显示预览；批准后成功落盘、自动生成 `private\backups\` 写前快照、跨会话读回生效；拒绝取消后磁盘零新增 | — | `sandbox` 已恢复 `read_only=true`，`MemoryHub-Curation` 整理工作区已就绪（默认 `[profile] read_only=true`） |
 | 宿主文件工具隔离与退出无常驻 | 未适用 | 未验证 | 需在完全退出 Antigravity 后复核无残留 `memdock-server.exe` 进程，并评估宿主侧对 `<MEMORY_HOME>` 的直接文件访问约束 | 沙箱写闭环后随手复核 |

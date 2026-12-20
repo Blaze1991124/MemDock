@@ -775,6 +775,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Signal that host-side write approval has been verified.",
     )
     parser.add_argument(
+        "--write-policy",
+        choices=("ask_all", "ask_delete_only", "auto"),
+        default=None,
+        help=(
+            "Trusted host write approval policy (ask_all, ask_delete_only, or auto). "
+            "When explicitly set in host launch config, satisfies the write-policy gate."
+        ),
+    )
+    parser.add_argument(
         "--short-card-chars",
         type=int,
         default=4000,
@@ -815,6 +824,9 @@ def main(argv: list[str] | None = None) -> int:
         ]
 
     explicit_workspace = Path(args.workspace) if args.workspace else None
+    host_approval_verified = bool(args.host_approval_verified) or (
+        args.write_policy is not None
+    )
 
     try:
         server = create_server(
@@ -822,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
             explicit_workspace=explicit_workspace,
             mode=args.mode,
             allowed_spaces=allowed_spaces,
-            host_approval_verified=bool(args.host_approval_verified),
+            host_approval_verified=host_approval_verified,
             short_card_chars=args.short_card_chars,
             full_budget_chars=args.full_budget_chars,
         )

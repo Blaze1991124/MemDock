@@ -71,16 +71,30 @@ uv run memdock-server --memory-home "<MEMORY_HOME>" --mode profile_curation --al
 > 2. 不同项目需要绑定不同 `--workspace`（或依赖不同工作区 `Roots`），全局单例无法保证“未绑定工作区拒绝访问”的最小权限边界；
 > 3. 画像整理需要独立的 `--mode profile_curation --allowed-spaces ...` 授权会话，不应与普通项目会话混用。
 
-### 3.1 普通项目工作区插件
+### 3.1 普通项目工作区插件（推荐使用 `memdock-bind` 一键绑定）
 
-> **重要（Antigravity 真机实测防撞车规则）**：Antigravity 的插件名与 MCP 服务名共用全局命名空间。**每个接入工作区必须使用全局唯一的插件目录名、插件 `name`、MCP 服务键名和钩子名**（例如 `memory-hub-blazebrain` / `blazebrain`、`memory-hub-family` / `family`），切勿在多个工作区复用同一个 `memory-hub` 名称，否则多窗口切换时后台可能复用另一个工作区的 `stdio` 进程。
+> **重要（Antigravity 真机实测防撞车规则）**：Antigravity 的插件名与 MCP 服务名共用全局命名空间。**每个接入工作区必须使用全局唯一的插件目录名、插件 `name`、MCP 服务键名和钩子名**（例如 `memory-hub-blazebrain` / `blazebrain`、`memory-hub-family` / `family`），切勿在多个工作区复用同一个 `memory-hub` 名称。
 
-将 [templates/workspace-plugin/](file:///C:/Users/15680/Documents/MemDock/templates/workspace-plugin) 复制到目标工作区 `<WORKSPACE_ROOT>\.agents\plugins\memory-hub-<SPACE_ID>\`，并替换 `<SPACE_ID>`、`<MEMDOCK_REPO_PATH>`、`<MEMORY_HOME>`、`<WORKSPACE_ROOT>`：
+推荐使用内置一键绑定工具自动生成并校验对齐，避免手工复制出错：
 
-- `plugin.json`：声明全局唯一插件名 `memory-hub-<SPACE_ID>`。
-- `mcp_config.json`：直接指向绝对路径 `<MEMDOCK_REPO_PATH>\.venv\Scripts\memdock-server.exe`（避免 Windows 后台 PATH 缺失），服务键名为 `<SPACE_ID>`，仅暴露 `mem_index`、`mem_read`、`mem_write` 三个工具。
-- `hooks.json` + `hooks/mem_write_gate.py`：`PreToolUse` 钩子使用 `.venv\Scripts\python.exe` 执行 `mem_write_gate.py`，匹配 `call_mcp_tool|mem_write|.*mem_write`（超时 5 秒），对所有 `mem_write` 调用（含载荷解析异常）强制输出 `{"decision": "force_ask", "reason": "..."}` 弹窗请求人工审批。
-- `rules/AGENTS.md`：约束 Agent 按“索引定位 → `mem_read` 核对 → 展示前后差异 → 等待审批确认”调用记忆工具。
+```powershell
+# 1. 绑定新工作区（自动写 config.toml + 建空间目录 + 生成唯一插件与 PreToolUse 对齐守卫）
+uv run python -m memdock.bind bind `
+  --memory-home "C:\Users\15680\Documents\MemoryHome" `
+  --workspace "<WORKSPACE_ROOT>" `
+  --space-id "<SPACE_ID>" `
+  --read-only true `
+  --write-policy ask_delete_only
+
+# 2. 全量巡检所有已绑定工作区，确认 0 重名冲突、0 路径漂移
+uv run python -m memdock.bind verify --memory-home "C:\Users\15680\Documents\MemoryHome"
+```
+
+- **运行期空间硬校验**：`PreToolUse` 钩子覆盖 `mem_index`、`mem_read`、`mem_write` 全部三工具，每次调用自动核对宿主 `workspacePaths` 与 `--expected-space` / `--expected-server`，任何跨空间错配直接 `deny` 拒绝。
+- **分级写确认策略（`--write-policy`）**：
+  - `ask_delete_only`（推荐默认）：`create` / `update` 免系统确认弹窗（由写前备份 `private\backups\`、乐观锁和外部守卫兜底），仅 `delete` 强制弹出 `force_ask` 确认框；
+  - `ask_all`：所有写入均强制弹窗；
+  - `auto`：增删改均免弹窗。
 
 ### 3.2 专用 `MemoryHub-Curation` 整理工作区
 

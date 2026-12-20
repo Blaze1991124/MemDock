@@ -464,6 +464,7 @@ class MemoryWriter:
             backup_id=f"{binding.space_id}_{new_id}",
             post_verify=lambda p: self._verify_card(binding, space_root, p, "create"),
         )
+        self._invalidate_index(binding.space_id)
         return {
             "status": "created",
             "id": new_id,
@@ -605,6 +606,7 @@ class MemoryWriter:
             old_path=card.file_path,
             post_verify=lambda p: self._verify_card(binding, space_root, p, "update"),
         )
+        self._invalidate_index(binding.space_id)
         return {
             "status": "updated",
             "id": card.id,
@@ -675,9 +677,15 @@ class MemoryWriter:
                     ) from rb_exc
                 raise
 
+        self._invalidate_index(binding.space_id)
         return {
             "status": "deleted",
             "id": card.id,
             "layer": card.layer,
             "recoverable": True,
         }
+
+    def _invalidate_index(self, space_id: str) -> None:
+        invalidate = getattr(self.index, "invalidate", None)
+        if callable(invalidate):
+            invalidate(space_id)

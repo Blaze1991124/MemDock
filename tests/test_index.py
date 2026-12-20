@@ -579,3 +579,66 @@ def test_multitoken_scope_topic_empty_body_and_tiebreak(
     # Empty body falls back to title in snippet
     assert page.items[2].snippet == "Beta Rule"
 
+
+def test_inprocess_cache_detects_add_modify_move_remove_and_invalidate(
+    sandbox_home: SandboxEnv,
+) -> None:
+    """In-process (mtime_ns, size) cache handles add/modify/move/remove & explicit invalidate."""
+    card_path = sandbox_home.write_card(
+        "work",
+        "L1/cache_card.md",
+        {
+            "id": "m_cache_1",
+            "title": "缓存初始标题",
+            "layer": "L1",
+            "validity": "current",
+            "updated": "2026-12-20",
+        },
+        "初始正文内容。",
+    )
+    backend = ScanIndexBackend(sandbox_home.memory_home)
+
+    # First search populates cache
+    p1 = backend.search("work", query="初始", layer="L1")
+    assert [e.id for e in p1.items] == ["m_cache_1"]
+    assert "work" in backend._cache
+
+    # Second search reuses cached card
+    p2 = backend.search("work", query="初始", layer="L1")
+    assert [e.id for e in p2.items] == ["m_cache_1"]
+
+    # Add new file on disk -> detected immediately without manual invalidate
+    added_path = sandbox_home.write_card(
+        "work",
+        "L1/cache_card_2.md",
+        {
+            "id": "m_cache_2",
+            "title": "新增缓存测试",
+            "layer": "L1",
+            "validity": "current",
+            "updated": "2026-12-20",
+        },
+        "新增正文。",
+    )
+    p3 = backend.search("work", query="新增", layer="L1")
+    assert [e.id for e in p3.items] == ["m_cache_2"]
+
+    # Modify file (different size/mtime) -> cache refreshes automatically
+    card_path.write_text(
+        card_path.read_text(encoding="utf-8").replace("初始正文内容。", "更新后的全新正文内容，长度已变化。"),
+        encoding="utf-8",
+    )
+    p4 = backend.search("work", query="全新", layer="L1")
+    assert [e.id for e in p4.items] == ["m_cache_1"]
+
+    # Remove file -> evicted immediately
+    added_path.unlink()
+    p5 = backend.search("work", query="新增", layer="L1")
+    assert p5.items == []
+
+    # Explicit invalidate clears space cache cleanly
+    backend.invalidate("work")
+    assert "work" not in backend._cache
+    assert [e.id for e in backend.search("work", query="全新", layer="L1").items] == ["m_cache_1"]
+
+

@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from memdock.cards import Card, scan_space_cards
+from memdock.cards import (
+    MANAGED_DIR_TO_LAYER,
+    Card,
+    load_card,
+    scan_space_cards,
+)
 from memdock.errors import ErrorCode, MemDockError
+from memdock.security import assert_within_root
 
 _VALID_LAYERS: frozenset[str] = frozenset({"L0", "L1", "L2"})
 _METADATA_FIELDS: tuple[str, ...] = ("project", "scope_id", "topic")
@@ -235,14 +242,68 @@ def _to_index_entry(
     )
 
 
+_IGNORED_INDEX_FILENAMES = frozenset({"memory_index.md", "l1_catalog.md"})
+
+
+def _iter_managed_md_entries(
+    root_dir: Path,
+) -> list[tuple[Path, int, int, bool]]:
+    """Collect (path, mtime_ns, size, is_symlink) under a managed subdir without following symlinks."""
+    results: list[tuple[Path, int, int, bool]] = []
+    stack: list[Path] = [root_dir]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if name.startswith(".") or name.lower() == "private":
+                continue
+            is_link = entry.is_symlink()
+            if not is_link and entry.is_dir(follow_symlinks=False):
+                stack.append(Path(entry.path))
+                continue
+            if not name.lower().endswith(".md"):
+                continue
+            if name.lower() in _IGNORED_INDEX_FILENAMES:
+                continue
+            if is_link:
+                results.append((Path(entry.path), -1, -1, True))
+            elif entry.is_file(follow_symlinks=False):
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    results.append((Path(entry.path), -1, -1, True))
+                else:
+                    results.append((Path(entry.path), st.st_mtime_ns, st.st_size, False))
+    return results
+
+
 class ScanIndexBackend:
-    """On-demand filesystem scan backend implementing IndexBackend."""
+    """Space-scoped scan backend with per-process (mtime_ns, size) search cache.
+
+    ``search()`` reuses parsed cards whose ``(mtime_ns, size)`` are unchanged while
+    detecting file additions, removals, moves, modifications, and symlinks.
+    ``resolve()`` always reads directly from disk so ``mem_read``, write version
+    checks, and profile revocation checks never trust cached state.
+    """
 
     def __init__(self, memory_home: Path) -> None:
         self.memory_home = memory_home
+        self._cache: dict[str, dict[str, tuple[int, int, Card]]] = {}
 
-    def _scan_unique_cards(self, bound_space: str) -> list[Card]:
-        cards = scan_space_cards(self.memory_home, bound_space)
+    def invalidate(self, bound_space: str | None = None) -> None:
+        """Immediately evict cached search entries for bound_space (or all spaces)."""
+        if bound_space is None:
+            self._cache.clear()
+        else:
+            self._cache.pop(bound_space, None)
+
+    @staticmethod
+    def _assert_unique_ids(cards: list[Card]) -> list[Card]:
         seen_ids: set[str] = set()
         for card in cards:
             if card.id:
@@ -254,6 +315,48 @@ class ScanIndexBackend:
                 seen_ids.add(card.id)
         return cards
 
+    def _scan_unique_cards_cached(self, bound_space: str) -> list[Card]:
+        spaces_root = self.memory_home / "spaces"
+        space_root = assert_within_root(spaces_root / bound_space, spaces_root)
+        if not space_root.is_dir():
+            self._cache.pop(bound_space, None)
+            return []
+
+        prev_cache = self._cache.get(bound_space, {})
+        next_cache: dict[str, tuple[int, int, Card]] = {}
+        cards: list[Card] = []
+
+        for dir_name in sorted(MANAGED_DIR_TO_LAYER):
+            subdir = space_root / dir_name
+            if subdir.is_symlink():
+                assert_within_root(subdir, space_root)
+            if not subdir.is_dir():
+                continue
+            for file_path, mtime_ns, size, must_reload in _iter_managed_md_entries(subdir):
+                key = os.path.normcase(str(file_path))
+                cached = None if must_reload else prev_cache.get(key)
+                if cached is not None and cached[0] == mtime_ns and cached[1] == size:
+                    card = cached[2]
+                else:
+                    card = load_card(bound_space, space_root, file_path)
+                    if not must_reload:
+                        try:
+                            st = file_path.stat()
+                            mtime_ns, size = st.st_mtime_ns, st.st_size
+                        except OSError:
+                            mtime_ns, size = -1, -1
+                if not must_reload and mtime_ns >= 0:
+                    next_cache[key] = (mtime_ns, size, card)
+                cards.append(card)
+
+        cards.sort(key=lambda c: c.rel_path)
+        self._cache[bound_space] = next_cache
+        return self._assert_unique_ids(cards)
+
+    def _scan_unique_cards_fresh(self, bound_space: str) -> list[Card]:
+        cards = scan_space_cards(self.memory_home, bound_space)
+        return self._assert_unique_ids(cards)
+
     def search(
         self,
         bound_space: str,
@@ -264,7 +367,7 @@ class ScanIndexBackend:
     ) -> IndexPage:
         """Search active cards inside bound_space with strict ranking and pagination."""
         offset = _validate_search_args(query, layer, limit, cursor)
-        cards = self._scan_unique_cards(bound_space)
+        cards = self._scan_unique_cards_cached(bound_space)
         eligible = [card for card in cards if card.is_active and card.id is not None]
 
         normalized_query = _normalize_text(query) if query is not None else ""
@@ -301,10 +404,10 @@ class ScanIndexBackend:
         return IndexPage(items=items, next_cursor=next_cursor)
 
     def resolve(self, bound_space: str, card_id: str) -> Card | None:
-        """Resolve a card by ID strictly inside bound_space (including inactive cards)."""
+        """Resolve a card by ID strictly inside bound_space directly from disk."""
         if not isinstance(card_id, str) or not card_id.strip():
             return None
-        cards = self._scan_unique_cards(bound_space)
+        cards = self._scan_unique_cards_fresh(bound_space)
         for card in cards:
             if card.id == card_id:
                 return card
