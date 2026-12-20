@@ -826,3 +826,169 @@ def test_session_binding_remains_pinned_after_config_rebind(
             await _call_err(session, "mem_read", {"id": "m_bbbb3333"}, ErrorCode.NOT_FOUND)
 
     anyio.run(run)
+
+
+def test_create_server_budget_and_cross_mode_validation(
+    sandbox_home: SandboxEnv,
+) -> None:
+    with pytest.raises(MemDockError) as budget_exc:
+        create_server(
+            sandbox_home.memory_home,
+            explicit_workspace=sandbox_home.ws_work,
+            short_card_chars=500,
+            full_budget_chars=200,
+        )
+    assert budget_exc.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    for bad_short, bad_full in ((0, 100), (100, 0), (-1, 100)):
+        with pytest.raises(MemDockError) as nonpos_exc:
+            create_server(
+                sandbox_home.memory_home,
+                explicit_workspace=sandbox_home.ws_work,
+                short_card_chars=bad_short,
+                full_budget_chars=bad_full,
+            )
+        assert nonpos_exc.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    # Normal mode rejects non-empty allowed_spaces.
+    with pytest.raises(MemDockError) as norm_exc:
+        create_server(
+            sandbox_home.memory_home,
+            explicit_workspace=sandbox_home.ws_work,
+            mode="normal",
+            allowed_spaces=["work"],
+        )
+    assert norm_exc.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    # Curation mode rejects explicit_workspace and empty allowed_spaces.
+    with pytest.raises(MemDockError) as cur_ws_exc:
+        create_server(
+            sandbox_home.memory_home,
+            explicit_workspace=sandbox_home.ws_work,
+            mode="profile_curation",
+            allowed_spaces=["work"],
+        )
+    assert cur_ws_exc.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    for empty_spaces in (None, []):
+        with pytest.raises(MemDockError) as cur_empty_exc:
+            create_server(
+                sandbox_home.memory_home,
+                mode="profile_curation",
+                allowed_spaces=empty_spaces,
+            )
+        assert cur_empty_exc.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+
+def test_mem_index_offset_zero_includes_profile_entry_and_concurrent_roots_lock(
+    sandbox_home: SandboxEnv,
+) -> None:
+    sandbox_home.write_config(
+        sandbox_home.default_bindings(work_read_only=False),
+        read_only=False,
+        profile_read_only=False,
+    )
+    sandbox_home.write_card(
+        "work",
+        "L1/m_pref01.md",
+        {
+            "id": "m_pref01",
+            "title": "回答风格",
+            "layer": "L1",
+            "validity": "current",
+            "profile_hint": "先给结论再展开",
+            "updated": "2026-12-10",
+        },
+        "简洁风格偏好正文。\n",
+    )
+
+    async def run() -> None:
+        # Seed a live user profile via curation mode.
+        async with _in_process_client(
+            {
+                "memory_home": sandbox_home.memory_home,
+                "mode": "profile_curation",
+                "allowed_spaces": ["work"],
+                "host_approval_verified": True,
+            }
+        ) as curator:
+            listed = await _call_ok(curator, "mem_index", {})
+            tok = listed["items"][0]["id"]
+            cand = await _call_ok(curator, "mem_read", {"id": tok})
+            await _call_ok(
+                curator,
+                "mem_write",
+                {
+                    "action": "create",
+                    "layer": "profile",
+                    "id": PROFILE_ID,
+                    "changes": {
+                        "add_items": [
+                            {
+                                "text": "先给结论再展开。",
+                                "sources": [
+                                    {
+                                        "source_token": cand["source_token"],
+                                        "source_version": cand["source_version"],
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                    "summary": "seed profile",
+                    "evidence": "test",
+                },
+            )
+
+        # cursor="offset:0" still includes profile_entry; cursor="offset:1" omits it.
+        roots_calls = {"count": 0}
+        server = create_server(memory_home=sandbox_home.memory_home)
+
+        async def _slow_list_roots(_ctx: Any) -> types.ListRootsResult:
+            roots_calls["count"] += 1
+            await anyio.sleep(0.05)
+            return types.ListRootsResult(
+                roots=[types.Root(uri=sandbox_home.ws_work.as_uri())]
+            )
+
+        async with create_client_server_memory_streams() as (
+            (client_read, client_write),
+            (server_read, server_write),
+        ):
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(
+                    server.run,
+                    server_read,
+                    server_write,
+                    server.create_initialization_options(),
+                    False,
+                )
+                async with ClientSession(
+                    client_read,
+                    client_write,
+                    list_roots_callback=_slow_list_roots,
+                ) as session:
+                    await session.initialize()
+                    results: dict[str, dict[str, Any]] = {}
+
+                    async def call_offset_0() -> None:
+                        results["p0"] = await _call_ok(
+                            session, "mem_index", {"cursor": "offset:0"}
+                        )
+
+                    async def call_offset_1() -> None:
+                        results["p1"] = await _call_ok(
+                            session, "mem_index", {"cursor": "offset:1"}
+                        )
+
+                    async with anyio.create_task_group() as call_tg:
+                        call_tg.start_soon(call_offset_0)
+                        call_tg.start_soon(call_offset_1)
+
+                    assert roots_calls["count"] == 1
+                    assert results["p0"]["profile_entry"] is not None
+                    assert results["p0"]["profile_entry"]["id"] == PROFILE_ID
+                    assert results["p1"]["profile_entry"] is None
+                tg.cancel_scope.cancel()
+
+    anyio.run(run)

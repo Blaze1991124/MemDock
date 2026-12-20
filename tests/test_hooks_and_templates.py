@@ -503,17 +503,23 @@ def test_templates_valid_json_and_toml() -> None:
     assert parsed_json[ws_dir / "plugin.json"] == {"name": "memory-hub-<SPACE_ID>"}
     ws_mcp = parsed_json[ws_dir / "mcp_config.json"]["mcpServers"]["<SPACE_ID>"]
     assert "<MEMDOCK_REPO_PATH>" in ws_mcp["command"]
-    assert "memdock-server.exe" in ws_mcp["command"]
+    assert "python.exe" in ws_mcp["command"]
+    assert ws_mcp["args"][:2] == ["-m", "memdock.server"]
+    assert ws_mcp["env"] == {"PYTHONUTF8": "1"}
     assert "<MEMORY_HOME>" in ws_mcp["args"]
     assert "<WORKSPACE_ROOT>" in ws_mcp["args"]
     assert "--host-approval-verified" not in ws_mcp["args"]
+    assert "--write-policy" not in ws_mcp["args"]
 
     ws_hooks = parsed_json[ws_dir / "hooks.json"]
-    pre_tool = ws_hooks["memory-hub-<SPACE_ID>-write-gate"]["PreToolUse"][0]
-    assert pre_tool["matcher"] == "call_mcp_tool|mem_write|.*mem_write"
+    pre_tool = ws_hooks["memory-hub-<SPACE_ID>-gate"]["PreToolUse"][0]
+    assert pre_tool["matcher"] == "call_mcp_tool|mem_index|mem_read|mem_write|.*mem_(index|read|write)"
     assert "<MEMDOCK_REPO_PATH>" in pre_tool["hooks"][0]["command"]
     assert "mem_write_gate.py" in pre_tool["hooks"][0]["command"]
-    assert pre_tool["hooks"][0]["timeout"] == 5
+    assert '--expected-space "<SPACE_ID>"' in pre_tool["hooks"][0]["command"]
+    assert '--expected-server "memory-hub-<SPACE_ID>_<SPACE_ID>"' in pre_tool["hooks"][0]["command"]
+    assert '--write-policy "ask_all"' in pre_tool["hooks"][0]["command"]
+    assert pre_tool["hooks"][0]["timeout"] == 10
 
     ws_rules = (ws_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
     for idx in range(1, 11):
@@ -523,24 +529,90 @@ def test_templates_valid_json_and_toml() -> None:
     # Curation plugin checks.
     cur_dir = TEMPLATES_DIR / "curation-plugin"
     assert parsed_json[cur_dir / "plugin.json"] == {"name": "memory-hub-curation"}
-    cur_mcp = parsed_json[cur_dir / "mcp_config.json"]["mcpServers"]["memory-hub-curation"]
-    assert cur_mcp["command"] == "uv"
+    cur_mcp = parsed_json[cur_dir / "mcp_config.json"]["mcpServers"]["curation"]
+    assert "<MEMDOCK_REPO_PATH>" in cur_mcp["command"]
+    assert "python.exe" in cur_mcp["command"]
+    assert cur_mcp["args"][:2] == ["-m", "memdock.server"]
+    assert cur_mcp["env"] == {"PYTHONUTF8": "1"}
     assert "profile_curation" in cur_mcp["args"]
     assert "--allowed-spaces" in cur_mcp["args"]
     assert "<SPACE_1,SPACE_2>" in cur_mcp["args"]
     assert "<MEMORY_HOME>" in cur_mcp["args"]
 
     cur_hooks = parsed_json[cur_dir / "hooks.json"]
-    cur_pre = cur_hooks["memory-hub-write-gate"]["PreToolUse"][0]
-    assert cur_pre["matcher"] == "call_mcp_tool|mem_write|.*mem_write"
-    assert "<MEMDOCK_REPO_PATH>/templates/workspace-plugin/hooks/mem_write_gate.py" in (
-        cur_pre["hooks"][0]["command"]
-    )
-    assert cur_pre["hooks"][0]["timeout"] == 5
+    cur_pre = cur_hooks["memory-hub-curation-gate"]["PreToolUse"][0]
+    assert cur_pre["matcher"] == "call_mcp_tool|mem_index|mem_read|mem_write|.*mem_(index|read|write)"
+    assert "mem_write_gate.py" in cur_pre["hooks"][0]["command"]
+    assert "--mode profile_curation" in cur_pre["hooks"][0]["command"]
+    assert '--expected-server "memory-hub-curation_curation"' in cur_pre["hooks"][0]["command"]
+    assert cur_pre["hooks"][0]["timeout"] == 10
 
     cur_rules = (cur_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
     assert "user_profile" in cur_rules
     assert "差异" in cur_rules or "diff" in cur_rules.lower()
+
+
+def test_work_l0_guard_fenced_code_blocks(sandbox_home: SandboxEnv) -> None:
+    """CommonMark fenced code blocks are skipped for todos/no-progress but counted in status bytes."""
+    work_root = sandbox_home.spaces["work"]
+
+    fenced_todos = sandbox_home.write_card(
+        "work",
+        "L0_Active/proj_fenced_todos.md",
+        {
+            "id": "m_l0_fenced",
+            "title": "Fenced Todos",
+            "lifecycle": "active",
+            "business_fact_as_of": "2026-12-20",
+            "updated": "2026-12-20",
+        },
+        (
+            "## 当前待办\n"
+            "```markdown\n"
+            "- [ ] 示例代码里的待办1\n"
+            "- [ ] 示例代码里的待办2\n"
+            "- [ ] 示例代码里的待办3\n"
+            "- [ ] 示例代码里的待办4\n"
+            "```\n"
+            "````markdown\n"
+            "```markdown\n"
+            "- [ ] 四反引号内未关闭的三反引号块\n"
+            "```\n"
+            "- [ ] 仍在四反引号块内\n"
+            "````\n"
+            "- [ ] 真正待办｜负责人｜2026-12-25\n"
+            "\n"
+            "## 资料复核记录\n"
+            "```text\n"
+            "- 2026-12-20 复核：暂无新进展。\n"
+            "```\n"
+        ),
+    )
+    res_fenced = _run_guard("work", work_root, fenced_todos, "update")
+    assert res_fenced.returncode == 0, res_fenced.stderr
+    assert "[WARN]" not in res_fenced.stderr
+
+    # Backtick info string containing backticks is NOT a fence opening (CommonMark).
+    bad_info_fence = sandbox_home.write_card(
+        "work",
+        "L0_Active/proj_bad_info.md",
+        {"id": "m_l0_bi", "title": "Bad Info Fence", "lifecycle": "active", "updated": "2026-12-20"},
+        "## 当前待办\n```foo`bar\n- [ ] 非围栏内缺少分隔符\n",
+    )
+    res_bi = _run_guard("work", work_root, bad_info_fence, "update")
+    assert res_bi.returncode == 2
+    assert "[ERROR]" in res_bi.stderr
+
+    # ## 当前状态 byte count still includes fenced code block content.
+    big_fenced_status = sandbox_home.write_card(
+        "work",
+        "L0_Active/proj_big_fenced_status.md",
+        {"id": "m_l0_bfs", "title": "Big Fenced Status", "lifecycle": "active", "updated": "2026-12-20"},
+        "## 当前状态\n```text\n" + ("日志" * 2000) + "\n```\n\n## 当前待办\n无\n",
+    )
+    res_bfs = _run_guard("work", work_root, big_fenced_status, "update")
+    assert res_bfs.returncode == 0
+    assert "[WARN]" in res_bfs.stderr
 
 
 def test_benchmark_reports_cold_and_p50_p95_metrics() -> None:

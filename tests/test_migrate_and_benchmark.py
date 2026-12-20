@@ -185,6 +185,7 @@ def test_inspect_counts_and_never_modifies_source(tmp_path: Path) -> None:
         assert report[key] == expected_value, f"mismatch for {key}"
     assert report["unclassified_files"] == []
     assert report["layer_conflict_files"] == []
+    assert report["error_files"] == []
     assert report["duplicate_stems"] == []
     assert report["duplicate_ids"] == []
 
@@ -448,3 +449,45 @@ def test_stage_rejects_duplicate_existing_ids_before_writing(tmp_path: Path) -> 
     assert exc_empty.value.code == ErrorCode.DUPLICATE_ID.value
     assert list(empty_target.iterdir()) == []
     assert _snapshot_tree(source_dir) == before
+
+
+def test_inspect_records_non_utf8_file_and_failed_stage_leaves_target_clean(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """inspect reports non-UTF-8 files in error_files; failed stage leaves target absent/clean."""
+    from memdock import migrate
+
+    source_dir = tmp_path / "bad_utf8_src"
+    (source_dir / "L1").mkdir(parents=True)
+    (source_dir / "L1" / "good.md").write_text(
+        "---\nid: m_good0001\ntitle: 正常卡\nvalidity: current\n---\n内容\n",
+        encoding="utf-8",
+    )
+    (source_dir / "L1" / "corrupt.md").write_bytes(b"\xff\xfe\x80invalid utf8")
+
+    report = migrate.inspect_legacy_memory(source_dir)
+    assert report["total_markdown_files"] == 2
+    assert report["l1_current_count"] == 1
+    assert len(report["error_files"]) == 1
+    assert report["error_files"][0]["path"] == "L1/corrupt.md"
+
+    # Failed stage due to verification failure leaves target absent and cleans temp stage dir.
+    clean_src = tmp_path / "clean_src"
+    (clean_src / "L1").mkdir(parents=True)
+    (clean_src / "L1" / "ok.md").write_text(
+        "---\nid: m_ok000001\ntitle: OK\nvalidity: current\n---\n正文\n",
+        encoding="utf-8",
+    )
+    spaces_dir = tmp_path / "memory_home" / "spaces"
+    target_dir = spaces_dir / "work"
+
+    def _boom(*args: Any, **kwargs: Any) -> None:
+        raise MemDockError(ErrorCode.GUARD_FAILED, "injected verify failure")
+
+    monkeypatch.setattr(migrate, "_verify_staged_space", _boom)
+    with pytest.raises(MemDockError) as exc_info:
+        migrate.stage_legacy_memory(clean_src, target_dir, space_id="work")
+    assert exc_info.value.code == ErrorCode.GUARD_FAILED.value
+    assert not target_dir.exists()
+    assert list(spaces_dir.glob(".memdock_stage_*")) == []

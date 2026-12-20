@@ -16,6 +16,7 @@ memdock-server = "memdock.server:main"
 memdock-migrate = "memdock.migrate:main"
 memdock-bench = "memdock.benchmark:main"
 memdock-bind = "memdock.bind:main"
+memdock-admin = "memdock.admin:main"
 
 [dependency-groups]
 dev = [

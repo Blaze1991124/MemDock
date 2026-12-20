@@ -8,19 +8,25 @@ and wires the PreToolUse alignment guard + tiered write policy cleanly.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
+import tempfile
 import tomllib
 from typing import Any
 
-from memdock.config import canonical_key, canonical_path
+from memdock.config import canonical_key, canonical_path, load_config
 from memdock.errors import ErrorCode, MemDockError
 
 _SPACE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _VALID_WRITE_POLICIES = ("ask_all", "ask_delete_only", "auto")
+_HOOK_MATCHER = "call_mcp_tool|mem_index|mem_read|mem_write|.*mem_(index|read|write)"
+_DEFAULT_HOOK_TIMEOUT = 10
+_REQUIRED_MATCHED_TOOLS = ("call_mcp_tool", "mem_index", "mem_read", "mem_write")
 
 
 def _log(level: str, msg: str) -> None:
@@ -116,13 +122,117 @@ def _build_rules_markdown(
     )
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    data = content.encode("utf-8")
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _backup_config_toml(memory_home: Path, cfg_path: Path) -> Path:
+    backup_dir = memory_home / "private" / "backups" / "config"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    utc_ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+    backup_path = backup_dir / f"{utc_ts}_config.toml"
+    backup_path.write_bytes(cfg_path.read_bytes())
+    return backup_path
+
+
 def _resolve_memdock_binaries(memdock_repo: Path) -> tuple[Path, Path]:
     repo = canonical_path(memdock_repo)
     win_server = repo / ".venv" / "Scripts" / "memdock-server.exe"
     win_python = repo / ".venv" / "Scripts" / "python.exe"
-    if win_server.exists() or os.name == "nt":
+    if win_python.exists() or win_server.exists() or os.name == "nt":
         return win_server, win_python
     return repo / ".venv" / "bin" / "memdock-server", repo / ".venv" / "bin" / "python"
+
+
+def _parse_hook_tokens(command: str) -> list[str]:
+    try:
+        raw_tokens = shlex.split(command, posix=False)
+    except ValueError:
+        return []
+    tokens: list[str] = []
+    for tok in raw_tokens:
+        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
+            tokens.append(tok[1:-1])
+        else:
+            tokens.append(tok)
+    return tokens
+
+
+def _arg_value(args: list[str], flag: str) -> tuple[bool, str | None]:
+    if flag not in args:
+        return False, None
+    idx = args.index(flag)
+    if idx + 1 >= len(args):
+        return True, None
+    return True, args[idx + 1]
+
+
+def _matcher_covers_required_tools(matcher: str) -> bool:
+    try:
+        pattern = re.compile(matcher)
+    except re.error:
+        return False
+    return all(pattern.fullmatch(tool) is not None for tool in _REQUIRED_MATCHED_TOOLS)
+
+
+def _parse_guard_command_arg(raw_values: list[str] | None) -> list[str] | None:
+    if raw_values is None:
+        return None
+    if len(raw_values) == 1 and "," in raw_values[0]:
+        parts = [p.strip() for p in raw_values[0].split(",") if p.strip()]
+        return parts or None
+    parts = [p.strip() for p in raw_values if p.strip()]
+    return parts or None
+
+
+def _build_curation_rules_markdown(
+    *,
+    memdock_repo: Path,
+    server_name: str,
+    allowed_spaces: list[str],
+    write_policy: str,
+) -> str:
+    header = (
+        f"- **本画像整理工作区唯一绑定的 MCP 服务**：`{server_name}`"
+        f"（模式：`profile_curation`，授权空间：`{', '.join(allowed_spaces)}`，写策略：`{write_policy}`）\n"
+        "- 无论何种策略，画像写入始终需要宿主弹窗逐次确认。\n\n"
+    )
+    tpl_path = memdock_repo / "templates" / "curation-plugin" / "rules" / "AGENTS.md"
+    if tpl_path.is_file():
+        body = tpl_path.read_text(encoding="utf-8").strip()
+        lines = body.splitlines()
+        if lines and lines[0].startswith("# "):
+            rest = "\n".join(lines[1:]).lstrip("\n")
+            return f"{lines[0]}\n\n{header}{rest}\n"
+        return f"{header}{body}\n"
+    return (
+        "# Memory Hub 画像整理会话规则（`profile_curation`）\n\n"
+        f"{header}"
+        "1. 仅检视本次会话已授权空间的候选偏好片段（`profile_hint`）及现有 `user_profile`。\n"
+        "2. 发起 `mem_write` 前必须完整展示新旧差异（old/new diff）与共享范围，等待用户确认及宿主审批。\n"
+        "3. 仅允许增量创建或更新 `user_profile`；严禁写回任何项目卡片。\n"
+    )
 
 
 def _validate_space_id(space_id: str) -> str:
@@ -163,6 +273,13 @@ def bind_workspace(
             ErrorCode.INVALID_ARGUMENT,
             f"Workspace directory does not exist: {workspace}",
         )
+    if guard_timeout_seconds is not None and (
+        isinstance(guard_timeout_seconds, bool) or int(guard_timeout_seconds) <= 0
+    ):
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "guard_timeout_seconds must be a positive integer.",
+        )
 
     mem_home_canon = canonical_path(memory_home)
     ws_canon = canonical_path(workspace)
@@ -184,8 +301,15 @@ def bind_workspace(
     profile_read_only = True
     bindings: list[dict[str, Any]] = []
 
-    if cfg_path.is_file():
-        data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    config_existed = cfg_path.is_file()
+    if config_existed:
+        try:
+            data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            raise MemDockError(
+                ErrorCode.SPACE_UNBOUND,
+                f"Failed to read or parse config.toml: {exc}",
+            ) from exc
         global_read_only = bool(data.get("read_only", True))
         prof = data.get("profile")
         if isinstance(prof, dict):
@@ -245,10 +369,14 @@ def bind_workspace(
         bindings.append(new_binding)
 
     if not read_only and global_read_only:
+        _log("WARN", "Flipping global read_only from true to false in config.toml.")
         global_read_only = False
 
+    if config_existed:
+        _backup_config_toml(mem_home_canon, cfg_path)
+
     cfg_text = _render_config_toml(global_read_only, profile_read_only, bindings)
-    cfg_path.write_text(cfg_text, encoding="utf-8")
+    _atomic_write_text(cfg_path, cfg_text)
 
     # Create standard L0/L1 only when the space directory is brand new.
     space_dir = mem_home_canon / "spaces" / space_id
@@ -257,13 +385,15 @@ def bind_workspace(
         (space_dir / "L1").mkdir(parents=True, exist_ok=True)
 
     # Write globally unique Antigravity workspace plugin files.
-    server_bin, python_bin = _resolve_memdock_binaries(repo_canon)
+    _server_bin, python_bin = _resolve_memdock_binaries(repo_canon)
     gate_script = repo_canon / "templates" / "workspace-plugin" / "hooks" / "mem_write_gate.py"
     plugin_dir = ws_canon / ".agents" / "plugins" / plugin_name
     rules_dir = plugin_dir / "rules"
     rules_dir.mkdir(parents=True, exist_ok=True)
 
     server_args = [
+        "-m",
+        "memdock.server",
         "--memory-home",
         str(mem_home_canon),
         "--workspace",
@@ -276,8 +406,9 @@ def bind_workspace(
     mcp_config = {
         "mcpServers": {
             server_key: {
-                "command": str(server_bin),
+                "command": str(python_bin),
                 "args": server_args,
+                "env": {"PYTHONUTF8": "1"},
             }
         }
     }
@@ -292,12 +423,12 @@ def bind_workspace(
         hook_name: {
             "PreToolUse": [
                 {
-                    "matcher": "call_mcp_tool|mem_index|mem_read|mem_write|.*mem_(index|read|write)",
+                    "matcher": _HOOK_MATCHER,
                     "hooks": [
                         {
                             "type": "command",
                             "command": hook_cmd,
-                            "timeout": 5,
+                            "timeout": _DEFAULT_HOOK_TIMEOUT,
                         }
                     ],
                 }
@@ -336,27 +467,150 @@ def bind_workspace(
     }
 
 
+def bind_curation_workspace(
+    memory_home: Path,
+    workspace: Path,
+    allowed_spaces: list[str],
+    *,
+    memdock_repo: Path,
+    read_only: bool = True,
+    write_policy: str = "ask_all",
+) -> dict[str, Any]:
+    """Generate the dedicated profile_curation Antigravity plugin without altering config.toml."""
+    if write_policy not in _VALID_WRITE_POLICIES:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Invalid write_policy '{write_policy}'.",
+        )
+    if not workspace.is_dir():
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Workspace directory does not exist: {workspace}",
+        )
+    clean_spaces: list[str] = []
+    seen_spaces: set[str] = set()
+    for raw_sid in allowed_spaces:
+        sid = _validate_space_id(raw_sid.strip())
+        if sid not in seen_spaces:
+            seen_spaces.add(sid)
+            clean_spaces.append(sid)
+    if not clean_spaces:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "allowed_spaces must contain at least one valid space_id.",
+        )
+
+    mem_home_canon = canonical_path(memory_home)
+    ws_canon = canonical_path(workspace)
+    repo_canon = canonical_path(memdock_repo)
+
+    cfg = load_config(mem_home_canon)
+    for sid in clean_spaces:
+        cfg.get_space_binding(sid)
+
+    plugin_name = "memory-hub-curation"
+    server_key = "curation"
+    antigravity_server_name = f"{plugin_name}_{server_key}"
+    hook_name = f"{plugin_name}-gate"
+
+    _server_bin, python_bin = _resolve_memdock_binaries(repo_canon)
+    gate_script = repo_canon / "templates" / "workspace-plugin" / "hooks" / "mem_write_gate.py"
+    plugin_dir = ws_canon / ".agents" / "plugins" / plugin_name
+    rules_dir = plugin_dir / "rules"
+    rules_dir.mkdir(parents=True, exist_ok=True)
+
+    server_args = [
+        "-m",
+        "memdock.server",
+        "--memory-home",
+        str(mem_home_canon),
+        "--mode",
+        "profile_curation",
+        "--allowed-spaces",
+        ",".join(clean_spaces),
+    ]
+    if not read_only:
+        server_args.extend(["--write-policy", write_policy])
+
+    plugin_json = {"name": plugin_name}
+    mcp_config = {
+        "mcpServers": {
+            server_key: {
+                "command": str(python_bin),
+                "args": server_args,
+                "env": {"PYTHONUTF8": "1"},
+            }
+        }
+    }
+    hook_cmd = (
+        f'"{python_bin}" "{gate_script}" '
+        f'--memory-home "{mem_home_canon}" '
+        f'--mode profile_curation '
+        f'--expected-server "{antigravity_server_name}" '
+        f'--write-policy "{write_policy}"'
+    )
+    hooks_json = {
+        hook_name: {
+            "PreToolUse": [
+                {
+                    "matcher": _HOOK_MATCHER,
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": hook_cmd,
+                            "timeout": _DEFAULT_HOOK_TIMEOUT,
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    rules_md = _build_curation_rules_markdown(
+        memdock_repo=repo_canon,
+        server_name=antigravity_server_name,
+        allowed_spaces=clean_spaces,
+        write_policy=write_policy,
+    )
+
+    (plugin_dir / "plugin.json").write_text(
+        json.dumps(plugin_json, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (plugin_dir / "mcp_config.json").write_text(
+        json.dumps(mcp_config, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (plugin_dir / "hooks.json").write_text(
+        json.dumps(hooks_json, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (rules_dir / "AGENTS.md").write_text(rules_md, encoding="utf-8")
+
+    return {
+        "mode": "profile_curation",
+        "workspace": str(ws_canon),
+        "plugin_name": plugin_name,
+        "server_name": antigravity_server_name,
+        "allowed_spaces": clean_spaces,
+        "read_only": read_only,
+        "write_policy": write_policy,
+        "plugin_dir": str(plugin_dir),
+    }
+
+
 def verify_bindings(memory_home: Path) -> dict[str, Any]:
     """Audit all bindings in config.toml for deterministic plugin/server alignment."""
     mem_home_canon = canonical_path(memory_home)
-    cfg_path = mem_home_canon / "config.toml"
-    if not cfg_path.is_file():
-        raise MemDockError(ErrorCode.SPACE_UNBOUND, f"Missing config.toml under {mem_home_canon}")
-
-    data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-    raw_bindings = data.get("bindings", [])
+    cfg = load_config(mem_home_canon)
     issues: list[dict[str, str]] = []
     seen_plugins: dict[str, str] = {}
     seen_servers: dict[str, str] = {}
     checked = 0
 
-    for item in raw_bindings:
-        if not isinstance(item, dict):
-            continue
+    for binding in cfg.bindings:
         checked += 1
-        ws_str = str(item.get("workspace", ""))
-        space_id = str(item.get("space_id", ""))
-        ws_path = Path(ws_str)
+        ws_path = binding.workspace
+        space_id = binding.space_id
         if not ws_path.is_dir():
             issues.append({"space_id": space_id, "issue": "workspace_missing"})
             continue
@@ -373,7 +627,7 @@ def verify_bindings(memory_home: Path) -> dict[str, Any]:
             p_json = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
             m_json = json.loads((plugin_dir / "mcp_config.json").read_text(encoding="utf-8"))
             h_json = json.loads((plugin_dir / "hooks.json").read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             issues.append({"space_id": space_id, "issue": f"invalid_plugin_json:{type(exc).__name__}"})
             continue
 
@@ -384,37 +638,89 @@ def verify_bindings(memory_home: Path) -> dict[str, Any]:
             issues.append({"space_id": space_id, "issue": f"duplicate_plugin_name:{pname}"})
         seen_plugins[pname] = space_id
 
+        mcp_write_policy: str | None = None
         servers = m_json.get("mcpServers", {})
-        if list(servers.keys()) != [slug]:
-            issues.append({"space_id": space_id, "issue": f"server_key_mismatch:{list(servers.keys())}"})
+        if not isinstance(servers, dict) or list(servers.keys()) != [slug]:
+            keys_desc = list(servers.keys()) if isinstance(servers, dict) else type(servers).__name__
+            issues.append({"space_id": space_id, "issue": f"server_key_mismatch:{keys_desc}"})
         else:
             full_server = f"{pname}_{slug}"
             if full_server in seen_servers:
                 issues.append({"space_id": space_id, "issue": f"duplicate_server_name:{full_server}"})
             seen_servers[full_server] = space_id
-            srv_args = servers[slug].get("args", [])
-            if "--workspace" in srv_args:
-                idx = srv_args.index("--workspace")
-                arg_ws = srv_args[idx + 1] if idx + 1 < len(srv_args) else ""
-                if canonical_key(Path(arg_ws)) != canonical_key(ws_path):
-                    issues.append({"space_id": space_id, "issue": "mcp_workspace_arg_mismatch"})
-            else:
-                issues.append({"space_id": space_id, "issue": "missing_workspace_arg"})
+            srv_cfg = servers[slug]
+            srv_args = srv_cfg.get("args", []) if isinstance(srv_cfg, dict) else []
+            if not isinstance(srv_args, list) or not all(isinstance(a, str) for a in srv_args):
+                issues.append({"space_id": space_id, "issue": "invalid_mcp_args"})
+                srv_args = []
 
+            has_ws, arg_ws = _arg_value(srv_args, "--workspace")
+            if not has_ws:
+                issues.append({"space_id": space_id, "issue": "missing_workspace_arg"})
+            elif not arg_ws or not arg_ws.strip():
+                issues.append({"space_id": space_id, "issue": "mcp_workspace_arg_empty"})
+            elif canonical_key(Path(arg_ws)) != canonical_key(ws_path):
+                issues.append({"space_id": space_id, "issue": "mcp_workspace_arg_mismatch"})
+
+            has_mh, arg_mh = _arg_value(srv_args, "--memory-home")
+            if not has_mh:
+                issues.append({"space_id": space_id, "issue": "missing_memory_home_arg"})
+            elif not arg_mh or not arg_mh.strip() or canonical_key(Path(arg_mh)) != canonical_key(mem_home_canon):
+                issues.append({"space_id": space_id, "issue": "mcp_memory_home_arg_mismatch"})
+
+            has_wp, arg_wp = _arg_value(srv_args, "--write-policy")
+            if has_wp:
+                mcp_write_policy = arg_wp if arg_wp else ""
+
+        matcher_ok = False
         hook_cmds: list[str] = []
-        for cfg in h_json.values():
-            if isinstance(cfg, dict):
-                for group in cfg.get("PreToolUse", []):
-                    if isinstance(group, dict):
-                        for handler in group.get("hooks", []):
-                            if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                                hook_cmds.append(handler["command"])
-        combined_cmds = "\n".join(hook_cmds)
-        if (
-            f'--expected-space "{space_id}"' not in combined_cmds
-            or f'--expected-server "{expected_server}"' not in combined_cmds
-        ):
+        if isinstance(h_json, dict):
+            for cfg_entry in h_json.values():
+                if not isinstance(cfg_entry, dict):
+                    continue
+                for group in cfg_entry.get("PreToolUse", []):
+                    if not isinstance(group, dict):
+                        continue
+                    matcher = group.get("matcher")
+                    if isinstance(matcher, str) and _matcher_covers_required_tools(matcher):
+                        matcher_ok = True
+                    for handler in group.get("hooks", []):
+                        if isinstance(handler, dict) and isinstance(handler.get("command"), str):
+                            hook_cmds.append(handler["command"])
+
+        if not matcher_ok:
+            issues.append({"space_id": space_id, "issue": "hook_matcher_incomplete"})
+
+        parsed_ok = False
+        if hook_cmds:
+            for cmd in hook_cmds:
+                tokens = _parse_hook_tokens(cmd)
+                if len(tokens) < 2:
+                    continue
+                has_mh, h_mh = _arg_value(tokens, "--memory-home")
+                has_sp, h_sp = _arg_value(tokens, "--expected-space")
+                has_sv, h_sv = _arg_value(tokens, "--expected-server")
+                has_wp, h_wp = _arg_value(tokens, "--write-policy")
+                if not (has_sp and h_sp == space_id and has_sv and h_sv == expected_server):
+                    continue
+                parsed_ok = True
+                if not has_mh or not h_mh or not h_mh.strip() or canonical_key(Path(h_mh)) != canonical_key(mem_home_canon):
+                    issues.append({"space_id": space_id, "issue": "hook_memory_home_mismatch"})
+                if not has_wp or h_wp not in _VALID_WRITE_POLICIES:
+                    issues.append({"space_id": space_id, "issue": "hook_write_policy_mismatch"})
+                elif mcp_write_policy is not None and h_wp != mcp_write_policy:
+                    issues.append({"space_id": space_id, "issue": "hook_write_policy_mismatch"})
+                if not Path(tokens[0]).is_file():
+                    issues.append({"space_id": space_id, "issue": "hook_python_missing"})
+                if not Path(tokens[1]).is_file():
+                    issues.append({"space_id": space_id, "issue": "hook_script_missing"})
+                break
+
+        if not parsed_ok:
             issues.append({"space_id": space_id, "issue": "hook_alignment_args_missing"})
+
+        if not (plugin_dir / "rules" / "AGENTS.md").is_file():
+            issues.append({"space_id": space_id, "issue": "missing_rules_file"})
 
     return {
         "aligned": len(issues) == 0,
@@ -452,8 +758,56 @@ def build_parser() -> argparse.ArgumentParser:
         default="ask_delete_only",
         help="Tiered PreToolUse approval policy (default: ask_delete_only).",
     )
+    p_bind.add_argument(
+        "--allowed-extra-fields",
+        default=None,
+        help="Comma-separated custom frontmatter fields permitted for this space.",
+    )
+    p_bind.add_argument(
+        "--guard-command",
+        action="append",
+        default=None,
+        help="Optional guard command (repeatable or comma-separated).",
+    )
+    p_bind.add_argument(
+        "--guard-timeout-seconds",
+        type=int,
+        default=None,
+        help="Optional guard command timeout in seconds (positive integer).",
+    )
     p_bind.add_argument("--allow-update", action="store_true", help="Allow updating an existing binding.")
     p_bind.add_argument("--json", action="store_true")
+
+    p_curate = sub.add_parser(
+        "curate",
+        help="Generate dedicated profile_curation plugin without modifying config.toml.",
+    )
+    p_curate.add_argument("--memory-home", required=True, type=Path)
+    p_curate.add_argument("--workspace", required=True, type=Path)
+    p_curate.add_argument(
+        "--allowed-spaces",
+        required=True,
+        help="Comma-separated space IDs allowed in profile_curation mode.",
+    )
+    p_curate.add_argument(
+        "--memdock-repo",
+        type=Path,
+        default=Path(__file__).resolve().parents[2],
+        help="Path to MemDock repo root (defaults to installed package repo).",
+    )
+    p_curate.add_argument(
+        "--read-only",
+        choices=("true", "false"),
+        default="true",
+        help="Whether curation starts read-only (default: true).",
+    )
+    p_curate.add_argument(
+        "--write-policy",
+        choices=_VALID_WRITE_POLICIES,
+        default="ask_all",
+        help="Hook/server write policy label (curation hook always forces ask; default: ask_all).",
+    )
+    p_curate.add_argument("--json", action="store_true")
 
     p_ver = sub.add_parser("verify", help="Verify all bound workspaces have unique, aligned plugins.")
     p_ver.add_argument("--memory-home", required=True, type=Path)
@@ -466,6 +820,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "bind":
+            extra_fields: list[str] | None = None
+            if args.allowed_extra_fields is not None:
+                extra_fields = [
+                    item.strip()
+                    for item in args.allowed_extra_fields.split(",")
+                    if item.strip()
+                ]
             res = bind_workspace(
                 memory_home=args.memory_home,
                 workspace=args.workspace,
@@ -474,12 +835,37 @@ def main(argv: list[str] | None = None) -> int:
                 read_only=(args.read_only == "true"),
                 write_policy=args.write_policy,
                 allow_update=bool(args.allow_update),
+                allowed_extra_fields=extra_fields,
+                guard_command=_parse_guard_command_arg(args.guard_command),
+                guard_timeout_seconds=args.guard_timeout_seconds,
             )
             _log("INFO", f"Bound workspace -> space '{res['space_id']}' (server={res['server_name']}, policy={res['write_policy']}).")
             if args.json:
                 sys.stdout.buffer.write((json.dumps(res, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
             else:
                 print(f"BOUND: {res['space_id']} -> {res['server_name']} (read_only={res['read_only']}, write_policy={res['write_policy']})")
+            return 0
+
+        if args.command == "curate":
+            allowed_spaces = [
+                item.strip() for item in args.allowed_spaces.split(",") if item.strip()
+            ]
+            res = bind_curation_workspace(
+                memory_home=args.memory_home,
+                workspace=args.workspace,
+                allowed_spaces=allowed_spaces,
+                memdock_repo=args.memdock_repo,
+                read_only=(args.read_only == "true"),
+                write_policy=args.write_policy,
+            )
+            _log(
+                "INFO",
+                f"Configured curation workspace (server={res['server_name']}, spaces={','.join(res['allowed_spaces'])}, policy={res['write_policy']}).",
+            )
+            if args.json:
+                sys.stdout.buffer.write((json.dumps(res, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            else:
+                print(f"CURATE: {res['server_name']} spaces={','.join(res['allowed_spaces'])} (read_only={res['read_only']}, write_policy={res['write_policy']})")
             return 0
 
         res = verify_bindings(args.memory_home)

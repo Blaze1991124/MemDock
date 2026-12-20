@@ -101,26 +101,42 @@ def _parse_frontmatter_and_body(text: str) -> tuple[dict[str, str], str]:
     return fm, body
 
 
-def _extract_h2_sections(body: str) -> dict[str, list[str]]:
-    """Collect lines under each `## Heading` section (ignoring fenced code blocks)."""
-    sections: dict[str, list[str]] = {}
+def _update_fence_state(
+    line: str, fence_char: str | None, fence_len: int
+) -> tuple[str | None, int, bool]:
+    """Track CommonMark fenced code block boundaries; return (next_char, next_len, is_fence_line)."""
+    if fence_char is None:
+        match = _FENCE_OPEN_RE.match(line)
+        if match is not None:
+            marker = match.group(1)
+            info = match.group(2)
+            # CommonMark forbids backticks in the info string of a backtick fence.
+            if marker[0] == "`" and "`" in info:
+                return (None, 0, False)
+            return (marker[0], len(marker), True)
+        return (None, 0, False)
+
+    close_re = re.compile(rf"^[ ]{{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$")
+    if close_re.match(line) is not None:
+        return (None, 0, True)
+    return (fence_char, fence_len, False)
+
+
+def _extract_h2_sections(body: str) -> dict[str, list[tuple[str, bool]]]:
+    """Collect (line, in_fenced_code_block) entries under each `## Heading` section."""
+    sections: dict[str, list[tuple[str, bool]]] = {}
     current_heading: str | None = None
-    in_fence: str | None = None
+    fence_char: str | None = None
+    fence_len = 0
 
     for line in body.split("\n"):
-        if in_fence is None:
-            fence_match = _FENCE_OPEN_RE.match(line)
-            if fence_match is not None:
-                in_fence = fence_match.group(1)
-                if current_heading is not None:
-                    sections[current_heading].append(line)
-                continue
-        else:
-            stripped = line.lstrip(" ")
-            if stripped.startswith(in_fence[0] * len(in_fence)) and stripped[len(in_fence) :].strip() == "":
-                in_fence = None
+        was_in_fence = fence_char is not None
+        fence_char, fence_len, is_fence_line = _update_fence_state(
+            line, fence_char, fence_len
+        )
+        if was_in_fence or is_fence_line:
             if current_heading is not None:
-                sections[current_heading].append(line)
+                sections[current_heading].append((line, True))
             continue
 
         heading_match = _ATX_HEADING_RE.match(line)
@@ -136,9 +152,24 @@ def _extract_h2_sections(body: str) -> dict[str, list[str]]:
                 continue
 
         if current_heading is not None:
-            sections[current_heading].append(line)
+            sections[current_heading].append((line, False))
 
     return sections
+
+
+def _check_active_todos(label: str, open_todos: list[str]) -> list[str]:
+    errors: list[str] = []
+    if len(open_todos) > _MAX_OPEN_TODOS:
+        errors.append(
+            f"{label} card exceeds open todo limit ({len(open_todos)} > {_MAX_OPEN_TODOS})."
+        )
+    for idx, line in enumerate(open_todos, start=1):
+        sep_count = line.count("｜") + line.count("|")
+        if sep_count < 2:
+            errors.append(
+                f"Open todo #{idx} in '## 当前待办' must contain at least 2 separators ('｜' or '|')."
+            )
+    return errors
 
 
 def _check_card(
@@ -152,8 +183,10 @@ def _check_card(
 
     sections = _extract_h2_sections(body)
     lifecycle = frontmatter.get("lifecycle", "").strip().lower()
-    todo_lines = sections.get("当前待办", [])
-    open_todos = [line for line in todo_lines if _OPEN_TODO_RE.match(line)]
+    todo_entries = sections.get("当前待办", [])
+    open_todos = [
+        line for line, in_code in todo_entries if not in_code and _OPEN_TODO_RE.match(line)
+    ]
 
     if managed_dir == "L0_Closed":
         if open_todos:
@@ -165,16 +198,7 @@ def _check_card(
             errors.append(
                 f"L0_Active card cannot have lifecycle '{lifecycle}'."
             )
-        if len(open_todos) > _MAX_OPEN_TODOS:
-            errors.append(
-                f"L0_Active card exceeds open todo limit ({len(open_todos)} > {_MAX_OPEN_TODOS})."
-            )
-        for idx, line in enumerate(open_todos, start=1):
-            sep_count = line.count("｜") + line.count("|")
-            if sep_count < 2:
-                errors.append(
-                    f"Open todo #{idx} in '## 当前待办' must contain at least 2 separators ('｜' or '|')."
-                )
+        errors.extend(_check_active_todos("L0_Active", open_todos))
     elif managed_dir == "L0":
         if lifecycle in _CLOSED_LIFECYCLES:
             if open_todos:
@@ -182,16 +206,7 @@ def _check_card(
                     f"Closed L0 card must have 0 open todos in '## 当前待办' (found {len(open_todos)})."
                 )
         else:
-            if len(open_todos) > _MAX_OPEN_TODOS:
-                errors.append(
-                    f"Active L0 card exceeds open todo limit ({len(open_todos)} > {_MAX_OPEN_TODOS})."
-                )
-            for idx, line in enumerate(open_todos, start=1):
-                sep_count = line.count("｜") + line.count("|")
-                if sep_count < 2:
-                    errors.append(
-                        f"Open todo #{idx} in '## 当前待办' must contain at least 2 separators ('｜' or '|')."
-                    )
+            errors.extend(_check_active_todos("Active L0", open_todos))
 
     # Soft warnings (do not block writes).
     if len(raw_bytes) > _MAX_CARD_BYTES:
@@ -199,8 +214,8 @@ def _check_card(
             f"L0 card size ({len(raw_bytes)} bytes) exceeds recommended {_MAX_CARD_BYTES} bytes budget."
         )
 
-    status_lines = sections.get("当前状态", [])
-    status_bytes = len("\n".join(status_lines).encode("utf-8"))
+    status_entries = sections.get("当前状态", [])
+    status_bytes = len("\n".join(line for line, _ in status_entries).encode("utf-8"))
     if status_bytes > _MAX_STATUS_BYTES:
         warnings.append(
             f"'## 当前状态' section ({status_bytes} bytes) exceeds recommended {_MAX_STATUS_BYTES} bytes budget."
@@ -213,8 +228,10 @@ def _check_card(
         and _ISO_DATE_RE.fullmatch(updated_date)
         and fact_date == updated_date
     ):
-        review_lines = sections.get("资料复核记录", [])
-        for line in review_lines:
+        review_entries = sections.get("资料复核记录", [])
+        for line, in_code in review_entries:
+            if in_code:
+                continue
             if updated_date in line and _NO_PROGRESS_RE.search(line):
                 warnings.append(
                     f"business_fact_as_of equals updated ({updated_date}) alongside a same-day no-progress review note."

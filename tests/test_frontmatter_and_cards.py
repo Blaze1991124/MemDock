@@ -466,3 +466,67 @@ def test_scan_space_cards_ignores_indexes_and_hidden_files(
 
     # Missing space returns empty list without crashing.
     assert scan_space_cards(sandbox_home.memory_home, "nonexistent_space") == []
+
+
+def test_frontmatter_block_scalars_multi_wikilinks_and_midword_apostrophes() -> None:
+    raw = (
+        "---\n"
+        "id: m_fm_edge\n"
+        "title: don't fail # trailing comment\n"
+        "tags: [user's note, urgent, \"keep, comma\"]\n"
+        "links_space: [[a]] [[b]]\n"
+        "links_comma: [[a]], [[b]]\n"
+        "links_flow: [ [[a]], [[b]] ]\n"
+        "literal_clip: |\n"
+        "  line 1\n"
+        "  # keep hash\n"
+        "literal_strip: |-\n"
+        "  alpha\n"
+        "    indented\n"
+        "literal_keep: |+\n"
+        "  kept\n"
+        "\n"
+        "folded_strip: >-\n"
+        "  first line\n"
+        "  second line\n"
+        "\n"
+        "  next para\n"
+        "folded_indent: >2-\n"
+        "    indented head\n"
+        "  normal line\n"
+        "keep_me: unchanged\n"
+        "---\n"
+        "Body\n"
+    )
+    parsed = parse_document(raw)
+    fm = parsed.frontmatter
+
+    assert fm["title"] == "don't fail"
+    assert fm["tags"] == ["user's note", "urgent", "keep, comma"]
+    assert fm["links_space"] == "[[a]] [[b]]"
+    assert fm["links_comma"] == "[[a]], [[b]]"
+    assert fm["links_flow"] == ["[[a]]", "[[b]]"]
+    assert fm["literal_clip"] == "line 1\n# keep hash\n"
+    assert fm["literal_strip"] == "alpha\n  indented"
+    assert fm["literal_keep"] == "kept\n\n"
+    assert fm["folded_strip"] == "first line second line\nnext para"
+    assert fm["folded_indent"] == "  indented head\nnormal line"
+    assert fm["keep_me"] == "unchanged"
+
+    # Replacing and removing block scalar keys must leave zero orphaned indented lines.
+    updated = update_frontmatter_lines(
+        raw,
+        {"literal_clip": "single line", "folded_strip": None},
+        remove_keys={"literal_strip", "literal_keep", "folded_indent"},
+    )
+    for orphan in ("# keep hash", "indented", "kept", "first line", "second line", "next para", "normal line"):
+        assert orphan not in updated
+
+    reparsed = parse_document(updated)
+    assert reparsed.frontmatter["literal_clip"] == "single line"
+    assert "literal_strip" not in reparsed.frontmatter
+    assert "literal_keep" not in reparsed.frontmatter
+    assert "folded_strip" not in reparsed.frontmatter
+    assert "folded_indent" not in reparsed.frontmatter
+    assert reparsed.frontmatter["keep_me"] == "unchanged"
+    assert reparsed.body == "Body\n"

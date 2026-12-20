@@ -1006,3 +1006,106 @@ def test_duplicate_id_error_omits_space_and_card_id_in_curation(
     assert write_exc.value.code == ErrorCode.DUPLICATE_ID.value
     assert "work" not in write_exc.value.message
     assert "m_work01" not in write_exc.value.message
+
+
+def test_profile_avoids_n_plus_one_scans_and_flattens_multiline_bullets(
+    sandbox_home: SandboxEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three items citing one space scan that space once per call; multiline bullets match."""
+    import memdock.profile as profile_mod
+
+    for idx in range(1, 4):
+        sandbox_home.write_card(
+            "work",
+            f"L1/pref_{idx}.md",
+            {
+                "id": f"m_pref0{idx}",
+                "title": f"偏好卡片 {idx}",
+                "layer": "L1",
+                "validity": "current",
+                "profile_hint": f"偏好提示 {idx}",
+                "updated": f"2026-04-0{idx}",
+            },
+            body=f"BODY_{idx}",
+        )
+
+    sandbox_home.write_config(read_only=False, profile_read_only=False)
+    store, _ = _make_store(sandbox_home, host_approval_verified=True)
+    listed = store.list_curation_entries(["work"])
+    cands = [
+        store.read_curation_candidate(["work"], entry.id) for entry in listed.items
+    ]
+    store.write_profile(
+        ["work"],
+        "create",
+        changes={
+            "add_items": [
+                {
+                    "text": f"第一行 {idx}\n第二行 {idx}",
+                    "sources": [
+                        {
+                            "source_token": cand["source_token"],
+                            "source_version": cand["source_version"],
+                        }
+                    ],
+                }
+                for idx, cand in enumerate(cands, start=1)
+            ]
+        },
+        summary="创建三条多行偏好",
+        evidence="用户确认",
+    )
+
+    # Verify multiline bullets in profile.md match read_profile_for_normal_session()["content"].
+    normal_no_spy = store.read_profile_for_normal_session()
+    profile_md = store.profile_path().read_text(encoding="utf-8")
+    for idx in range(1, 4):
+        expected_bullet = f"- 第一行 {idx} 第二行 {idx}"
+        assert expected_bullet in profile_md
+        assert expected_bullet in normal_no_spy["content"]
+        assert f"第一行 {idx}\n第二行 {idx}" not in normal_no_spy["content"]
+
+    # Count disk scans per space for each profile read method.
+    real_scan = profile_mod.scan_space_cards
+    scan_calls: list[str] = []
+
+    def counting_scan(memory_home: Path, space_id: str) -> list[object]:
+        scan_calls.append(space_id)
+        return real_scan(memory_home, space_id)
+
+    monkeypatch.setattr(profile_mod, "scan_space_cards", counting_scan)
+
+    scan_calls.clear()
+    assert store.get_profile_index_entry() is not None
+    assert scan_calls == ["work"]
+
+    scan_calls.clear()
+    assert len(store.read_profile_for_normal_session()["items"]) == 3
+    assert scan_calls == ["work"]
+
+    scan_calls.clear()
+    assert len(store.read_profile_for_curation(["work"])["items"]) == 3
+    assert scan_calls == ["work"]
+
+    # Item with empty sources is marked editable=False in curation view.
+    raw_profile = store.profile_path().read_text(encoding="utf-8")
+    marker = '"items": ['
+    empty_src_item = json.dumps(
+        {
+            "item_id": "pref_empty001",
+            "text": "无来源条目",
+            "confirmed": False,
+            "sources": [],
+        },
+        ensure_ascii=False,
+    )
+    store.profile_path().write_text(
+        raw_profile.replace(marker, f"{marker}\n    {empty_src_item},", 1),
+        encoding="utf-8",
+        newline="\n",
+    )
+    curated = store.read_profile_for_curation(["work"])
+    by_id = {item["item_id"]: item for item in curated["items"]}
+    assert by_id["pref_empty001"]["editable"] is False
+    assert by_id["pref_empty001"]["status"] == "pending_review"

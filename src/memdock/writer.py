@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import suppress
+import ctypes
 from datetime import date, datetime, timezone
+import json
 import os
 from pathlib import Path
 import re
@@ -94,6 +96,96 @@ def _normalize_lf(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _is_pid_alive(pid: int) -> bool | None:
+    """Return True if alive, False if provably dead, None if indeterminate."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    if os.name == "nt":
+        from ctypes import wintypes
+
+        process_query_limited = 0x1000
+        error_invalid_parameter = 87
+        error_access_denied = 5
+        still_active = 259
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        handle = kernel32.OpenProcess(process_query_limited, False, pid)
+        if not handle:
+            err = ctypes.get_last_error()
+            if err == error_invalid_parameter:
+                return False
+            if err == error_access_denied:
+                return True
+            return None
+        try:
+            exit_code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return None
+            return exit_code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+    return True
+
+
+def _is_lock_stale(lock_path: Path, stale_grace_seconds: float) -> bool:
+    """Return True only when lock JSON names a provably dead PID past grace period."""
+    try:
+        raw = lock_path.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    pid = data.get("pid")
+    created_at = data.get("created_at")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if isinstance(created_at, bool) or not isinstance(created_at, (int, float)):
+        return False
+    age = time.time() - float(created_at)
+    if age < stale_grace_seconds:
+        return False
+    return _is_pid_alive(pid) is False
+
+
+def _try_reclaim_stale_lock(lock_path: Path, stale_grace_seconds: float) -> bool:
+    """Atomically remove a dead-PID lockfile under a short-lived reclaim sentinel."""
+    if not _is_lock_stale(lock_path, stale_grace_seconds):
+        return False
+    reclaim_path = lock_path.parent / f".{lock_path.name}.reclaim"
+    try:
+        rfd = os.open(os.fspath(reclaim_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        os.close(rfd)
+        if _is_lock_stale(lock_path, stale_grace_seconds):
+            with suppress(OSError):
+                lock_path.unlink(missing_ok=True)
+            return True
+        return False
+    finally:
+        with suppress(OSError):
+            reclaim_path.unlink(missing_ok=True)
+
+
 class FileLock:
     """Exclusive cross-process lockfile acquired atomically with O_CREAT | O_EXCL."""
 
@@ -102,10 +194,12 @@ class FileLock:
         lock_path: Path,
         timeout_seconds: float = 5.0,
         poll_interval: float = 0.02,
+        stale_grace_seconds: float = 0.5,
     ) -> None:
         self.lock_path = lock_path
         self.timeout_seconds = timeout_seconds
         self.poll_interval = poll_interval
+        self.stale_grace_seconds = stale_grace_seconds
         self._acquired = False
 
     def __enter__(self) -> FileLock:
@@ -119,6 +213,8 @@ class FileLock:
                     os.O_CREAT | os.O_EXCL | os.O_RDWR,
                 )
             except FileExistsError:
+                if _try_reclaim_stale_lock(self.lock_path, self.stale_grace_seconds):
+                    continue
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise MemDockError(
@@ -146,10 +242,18 @@ class FileLock:
                     "Failed to acquire write lock.",
                 ) from exc
             else:
+                payload = json.dumps(
+                    {"pid": os.getpid(), "created_at": time.time()}
+                ).encode("utf-8")
                 try:
-                    os.write(fd, str(os.getpid()).encode("ascii"))
-                finally:
-                    os.close(fd)
+                    try:
+                        os.write(fd, payload)
+                    finally:
+                        os.close(fd)
+                except Exception:
+                    with suppress(OSError):
+                        self.lock_path.unlink(missing_ok=True)
+                    raise
                 self._acquired = True
                 return self
 
@@ -184,6 +288,7 @@ def atomic_write_with_backup(
     *,
     backup_id: str,
     old_path: Path | None = None,
+    expected_orig_bytes: bytes | None = None,
     post_verify: Callable[[Path], None] | None = None,
 ) -> None:
     """Backup, atomically replace/move with fsync, verify, and roll back or freeze on error."""
@@ -211,10 +316,29 @@ def atomic_write_with_backup(
         orig_path = None
 
     orig_bytes: bytes | None = None
+    if orig_path is None and expected_orig_bytes is not None:
+        raise MemDockError(
+            ErrorCode.VERSION_CONFLICT,
+            "Card version conflict; re-read the card before updating.",
+        )
     if orig_path is not None:
         try:
             orig_bytes = orig_path.read_bytes()
-            backup_name = f"{_utc_timestamp()}_{_safe_filename_token(backup_id)}.md"
+        except OSError as exc:
+            raise MemDockError(
+                ErrorCode.GUARD_FAILED,
+                "Failed to back up original file before write.",
+            ) from exc
+        if expected_orig_bytes is not None and orig_bytes != expected_orig_bytes:
+            raise MemDockError(
+                ErrorCode.VERSION_CONFLICT,
+                "Card version conflict; re-read the card before updating.",
+            )
+        try:
+            backup_name = (
+                f"{_utc_timestamp()}_{secrets.token_hex(2)}_"
+                f"{_safe_filename_token(backup_id)}.md"
+            )
             _write_bytes_fsync(backups_dir / backup_name, orig_bytes)
         except OSError as exc:
             raise MemDockError(
@@ -503,6 +627,11 @@ class MemoryWriter:
             )
 
         orig_bytes = card.file_path.read_bytes()
+        if compute_version(orig_bytes) != expected_version:
+            raise MemDockError(
+                ErrorCode.VERSION_CONFLICT,
+                "Card version conflict; re-read the card before updating.",
+            )
         orig_text = orig_bytes.decode("utf-8")
         parsed = parse_document(orig_text)
 
@@ -604,6 +733,7 @@ class MemoryWriter:
             final_bytes,
             backup_id=f"{binding.space_id}_{card.id}",
             old_path=card.file_path,
+            expected_orig_bytes=orig_bytes,
             post_verify=lambda p: self._verify_card(binding, space_root, p, "update"),
         )
         self._invalidate_index(binding.space_id)
@@ -647,14 +777,45 @@ class MemoryWriter:
         ts = _utc_timestamp()
         safe_space = _safe_filename_token(binding.space_id)
         safe_id = _safe_filename_token(card.id or target_id)
-        backup_path = backups_dir / f"{ts}_{safe_space}_{safe_id}.md"
-        trash_path = trash_dir / f"{ts}_{safe_space}_{safe_id}.md"
+        backup_path = backups_dir / f"{ts}_{secrets.token_hex(2)}_{safe_space}_{safe_id}.md"
+        trash_stem = f"{ts}_{safe_space}_{safe_id}"
+        trash_path = trash_dir / f"{trash_stem}.md"
+        meta_path = trash_dir / f"{trash_stem}.meta.json"
 
         try:
             orig_bytes = card.file_path.read_bytes()
+        except OSError as exc:
+            raise MemDockError(
+                ErrorCode.GUARD_FAILED,
+                "Failed to move card to recoverable trash.",
+            ) from exc
+        if compute_version(orig_bytes) != expected_version:
+            raise MemDockError(
+                ErrorCode.VERSION_CONFLICT,
+                "Card version conflict; re-read the card before deleting.",
+            )
+
+        meta_bytes = json.dumps(
+            {
+                "space_id": binding.space_id,
+                "card_id": card.id or target_id,
+                "rel_path": card.rel_path,
+                "layer": card.layer,
+                "managed_dir": card.managed_dir,
+                "version": expected_version,
+                "deleted_at": ts,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ).encode("utf-8")
+
+        try:
             _write_bytes_fsync(backup_path, orig_bytes)
+            _write_bytes_fsync(meta_path, meta_bytes)
             os.replace(card.file_path, trash_path)
         except OSError as exc:
+            with suppress(OSError):
+                meta_path.unlink(missing_ok=True)
             raise MemDockError(
                 ErrorCode.GUARD_FAILED,
                 "Failed to move card to recoverable trash.",
@@ -666,6 +827,8 @@ class MemoryWriter:
             except Exception:
                 try:
                     os.replace(trash_path, card.file_path)
+                    with suppress(OSError):
+                        meta_path.unlink(missing_ok=True)
                 except Exception as rb_exc:
                     write_frozen_sentinel(
                         self.config.memory_home,

@@ -14,6 +14,9 @@ _KEY_LINE_RE = re.compile(
     r"""^([^\s:#："'\[{\-][^\r\n:#：]*?)[ \t]*:(?:[ \t]+(.*)|[ \t]*)$"""
 )
 _LIST_ITEM_RE = re.compile(r"^[ \t]*-(?:[ \t]+(.*)|[ \t]*)$")
+_BLOCK_SCALAR_HEADER_RE = re.compile(
+    r"^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?$"
+)
 _NULL_LITERALS = frozenset({"", "null", "Null", "NULL", "~"})
 _TRUE_LITERALS = frozenset({"true", "True", "TRUE"})
 _FALSE_LITERALS = frozenset({"false", "False", "FALSE"})
@@ -107,6 +110,10 @@ def _extract_frontmatter_parts(
     return (True, open_line, close_line, fm_lines, body, line_ending)
 
 
+def _is_token_start(text: str, idx: int) -> bool:
+    return idx == 0 or text[idx - 1] in (" ", "\t", ",", "[")
+
+
 def _strip_inline_comment(value: str) -> str:
     """Strip YAML inline ` # comment` outside quotes and balanced brackets."""
     quote: str | None = None
@@ -127,7 +134,7 @@ def _strip_inline_comment(value: str) -> str:
             i += 1
             continue
 
-        if ch in ('"', "'"):
+        if ch in ('"', "'") and _is_token_start(value, i):
             quote = ch
         elif ch == "[":
             bracket_depth += 1
@@ -180,6 +187,38 @@ def _is_wrapped_wikilink(value: str) -> bool:
     return depth == 0
 
 
+def _has_balanced_brackets(text: str) -> bool:
+    """Return True when `[` and `]` balance cleanly outside token-start quotes."""
+    quote: str | None = None
+    depth = 0
+    i = 0
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\" and quote == '"' and i + 1 < length:
+                i += 2
+                continue
+            if ch == "'" and quote == "'" and i + 1 < length and text[i + 1] == "'":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+
+        if ch in ('"', "'") and _is_token_start(text, i):
+            quote = ch
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth < 0:
+                return False
+        i += 1
+    return depth == 0 and quote is None
+
+
 def _split_flow_list(inner: str) -> list[str]:
     items: list[str] = []
     start = 0
@@ -201,7 +240,7 @@ def _split_flow_list(inner: str) -> list[str]:
             i += 1
             continue
 
-        if ch in ('"', "'"):
+        if ch in ('"', "'") and _is_token_start(inner, i):
             quote = ch
         elif ch == "[":
             bracket_depth += 1
@@ -215,6 +254,88 @@ def _split_flow_list(inner: str) -> list[str]:
     if tail or items:
         items.append(tail)
     return items
+
+
+def _parse_block_scalar_header(value: str) -> tuple[str, str | None, int | None] | None:
+    """Parse YAML block scalar headers (|, |-, |+, >, >-, >+, optional indent)."""
+    match = _BLOCK_SCALAR_HEADER_RE.match(value.strip())
+    if match is None:
+        return None
+    style = match.group(1)
+    chomp = match.group(2) or match.group(5) or None
+    raw_indent = match.group(3) or match.group(4)
+    indent = int(raw_indent) if raw_indent is not None else None
+    return (style, chomp, indent)
+
+
+def _strip_block_indent(line: str, indent: int) -> str:
+    if len(line) >= indent and line[:indent].strip(" \t") == "":
+        return line[indent:]
+    if not line.strip():
+        return ""
+    return line.lstrip(" \t")
+
+
+def _parse_block_scalar(
+    block_lines: list[str],
+    *,
+    style: str,
+    chomp: str | None,
+    explicit_indent: int | None,
+) -> str:
+    """Parse indented YAML block scalar lines into a multi-line string value."""
+    if not block_lines:
+        return ""
+
+    if explicit_indent is not None:
+        indent = explicit_indent
+    else:
+        non_empty_indents = [
+            len(line) - len(line.lstrip(" \t"))
+            for line in block_lines
+            if line.strip()
+        ]
+        if not non_empty_indents:
+            return "\n" * len(block_lines) if chomp == "+" else ""
+        indent = min(non_empty_indents)
+
+    stripped_lines = [_strip_block_indent(line, indent) for line in block_lines]
+    last_non_empty = -1
+    for idx, line in enumerate(stripped_lines):
+        if line != "":
+            last_non_empty = idx
+    if last_non_empty == -1:
+        return "\n" * len(stripped_lines) if chomp == "+" else ""
+
+    core_lines = stripped_lines[: last_non_empty + 1]
+    trailing_empty = stripped_lines[last_non_empty + 1 :]
+
+    if style == "|":
+        body = "\n".join(core_lines)
+    else:
+        parts: list[str] = []
+        for idx, line in enumerate(core_lines):
+            if idx == 0:
+                parts.append(line)
+                continue
+            prev = core_lines[idx - 1]
+            prev_indented = bool(prev) and prev[0] in (" ", "\t")
+            curr_indented = bool(line) and line[0] in (" ", "\t")
+            if line == "":
+                parts.append("\n\n" if prev_indented else "\n")
+            elif prev == "":
+                parts.append(f"\n{line}" if curr_indented else line)
+            elif prev_indented or curr_indented:
+                parts.append(f"\n{line}")
+            else:
+                parts.append(f" {line}")
+        body = "".join(parts)
+
+    if chomp == "-":
+        return body
+    if chomp == "+":
+        return body + "\n" * (1 + len(trailing_empty))
+    return body + "\n"
 
 
 def _parse_scalar(raw_value: str) -> Any:
@@ -240,6 +361,8 @@ def _parse_scalar(raw_value: str) -> Any:
         inner = trimmed[1:-1].strip()
         if not inner:
             return []
+        if not _has_balanced_brackets(inner):
+            return trimmed
         return [_parse_scalar(item) for item in _split_flow_list(inner)]
 
     return trimmed
@@ -266,7 +389,21 @@ def _find_entry_spans(fm_lines: list[str]) -> list[_EntrySpan]:
         )
         end = start + 1
         val_without_comment = _strip_inline_comment(raw_val.strip())
-        if not val_without_comment:
+        block_header = _parse_block_scalar_header(val_without_comment)
+        if block_header is not None:
+            last_continuation = start
+            for scan in range(start + 1, limit):
+                line = fm_lines[scan]
+                if not line.strip():
+                    if block_header[1] == "+":
+                        last_continuation = scan
+                    continue
+                if line[0] in (" ", "\t"):
+                    last_continuation = scan
+                else:
+                    break
+            end = last_continuation + 1
+        elif not val_without_comment:
             last_continuation = start
             for scan in range(start + 1, limit):
                 stripped = fm_lines[scan].strip()
@@ -332,8 +469,17 @@ def parse_document(text: str) -> ParsedDoc:
 
     frontmatter: dict[str, Any] = {}
     for span in _find_entry_spans(fm_lines):
-        val_clean = _strip_inline_comment(span.raw_inline_value)
-        if val_clean:
+        val_clean = _strip_inline_comment(span.raw_inline_value.strip())
+        block_header = _parse_block_scalar_header(val_clean)
+        if block_header is not None:
+            style, chomp, explicit_indent = block_header
+            frontmatter[span.key] = _parse_block_scalar(
+                fm_lines[span.start + 1 : span.end],
+                style=style,
+                chomp=chomp,
+                explicit_indent=explicit_indent,
+            )
+        elif val_clean:
             frontmatter[span.key] = _parse_scalar(val_clean)
         elif span.end > span.start + 1:
             frontmatter[span.key] = _parse_block_value(

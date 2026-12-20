@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import suppress
 import json
 import logging
 import os
@@ -14,6 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+import anyio
 from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
 import mcp.types as types
@@ -192,6 +194,10 @@ class _StderrFormatter(logging.Formatter):
 
 
 def _configure_stderr_logging() -> None:
+    reconfigure = getattr(sys.stderr, "reconfigure", None)
+    if callable(reconfigure):
+        with suppress(Exception):
+            reconfigure(encoding="utf-8", errors="replace")
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(_StderrFormatter())
     _logger.handlers.clear()
@@ -307,8 +313,23 @@ def parse_root_uri(uri: str) -> Path:
     return Path(pathname)
 
 
-def _compute_same_space_refs(memory_home: Path, space_id: str, card: Card) -> list[str]:
-    space_cards = scan_space_cards(memory_home, space_id)
+def _body_may_contain_refs(body: str) -> bool:
+    return "[[" in body or "m_" in body or "parent_id" in body
+
+
+def _compute_same_space_refs(
+    memory_home: Path,
+    space_id: str,
+    card: Card,
+    *,
+    index: ScanIndexBackend | None = None,
+) -> list[str]:
+    if not _body_may_contain_refs(card.body):
+        return []
+    if index is not None:
+        space_cards = index._scan_unique_cards_cached(space_id)
+    else:
+        space_cards = scan_space_cards(memory_home, space_id)
     known_by_id: dict[str, Card] = {}
     stem_candidates: dict[str, str | None] = {}
     for item in space_cards:
@@ -386,14 +407,39 @@ def create_server(
         )
     validated_short_chars = _validate_positive_int(short_card_chars, "short_card_chars")
     validated_full_budget = _validate_positive_int(full_budget_chars, "full_budget_chars")
+    if validated_short_chars > validated_full_budget:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "short_card_chars must not exceed full_budget_chars.",
+        )
+
+    configured_allowed_spaces = list(allowed_spaces) if allowed_spaces is not None else None
+    if mode == "normal" and configured_allowed_spaces:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "allowed_spaces cannot be specified in normal mode.",
+        )
+    if mode == "profile_curation":
+        if explicit_workspace is not None:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                "explicit_workspace cannot be specified in profile_curation mode.",
+            )
+        if not configured_allowed_spaces or not all(
+            isinstance(item, str) and item.strip() for item in configured_allowed_spaces
+        ):
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                "profile_curation mode requires non-empty allowed_spaces.",
+            )
 
     index = ScanIndexBackend(memory_home)
     tokens = SourceTokenRegistry()
-    configured_allowed_spaces = list(allowed_spaces) if allowed_spaces is not None else None
 
     # Session-pinned binding state: immutable once resolved.
     pinned_space_id: str | None = None
     pinned_allowed_spaces: list[str] | None = None
+    binding_lock = anyio.Lock()
 
     async def _resolve_normal_context(
         ctx: ServerRequestContext[Any],
@@ -403,12 +449,16 @@ def create_server(
         if pinned_space_id is not None:
             return config, config.get_space_binding(pinned_space_id)
 
-        mcp_roots: list[Path] | None = None
-        if explicit_workspace is None:
-            mcp_roots = await _fetch_mcp_roots(ctx)
-        binding = resolve_session_binding(config, explicit_workspace, mcp_roots)
-        pinned_space_id = binding.space_id
-        return config, binding
+        async with binding_lock:
+            config = load_config(memory_home)
+            if pinned_space_id is not None:
+                return config, config.get_space_binding(pinned_space_id)
+            mcp_roots: list[Path] | None = None
+            if explicit_workspace is None:
+                mcp_roots = await _fetch_mcp_roots(ctx)
+            binding = resolve_session_binding(config, explicit_workspace, mcp_roots)
+            pinned_space_id = binding.space_id
+            return config, binding
 
     def _resolve_curation_context() -> tuple[HubConfig, list[str]]:
         nonlocal pinned_allowed_spaces
@@ -496,7 +546,7 @@ def create_server(
                 cursor=cursor,
             )
             profile_entry = (
-                profile_store.get_profile_index_entry() if cursor is None else None
+                profile_store.get_profile_index_entry() if offset == 0 else None
             )
             return {
                 "space_id": binding.space_id,
@@ -598,7 +648,7 @@ def create_server(
             "mode_used": effective_mode,
             "budget_exceeded": budget_exceeded,
             "same_space_refs": _compute_same_space_refs(
-                memory_home, binding.space_id, card
+                memory_home, binding.space_id, card, index=index
             ),
             "data_boundary_notice": DATA_BOUNDARY_NOTICE,
         }

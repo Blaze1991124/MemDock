@@ -18,10 +18,10 @@ from memdock.index import (
     IndexBackend,
     IndexEntry,
     IndexPage,
-    _normalize_text,
-    _parse_cursor,
-    _status_summary,
-    _truncate_lead,
+    normalize_text,
+    parse_cursor,
+    status_summary,
+    truncate_lead,
 )
 from memdock.security import SourceTokenRegistry, assert_within_root
 from memdock.writer import FileLock, assert_not_frozen, atomic_write_with_backup
@@ -206,6 +206,10 @@ def _parse_profile_bytes(
     return (compute_version(raw_bytes), updated, title, items)
 
 
+def _flatten_item_text(text: str) -> str:
+    return " ".join(text.splitlines()).strip()
+
+
 def _render_profile_bytes(
     items: list[ProfileItem],
     *,
@@ -239,8 +243,7 @@ def _render_profile_bytes(
     body_lines: list[str] = [f"# {title}", ""]
     confirmed_items = [item for item in items if item.confirmed]
     for item in confirmed_items:
-        single_line = " ".join(item.text.splitlines()).strip()
-        body_lines.append(f"- {single_line}")
+        body_lines.append(f"- {_flatten_item_text(item.text)}")
     if confirmed_items:
         body_lines.append("")
     body_lines.extend([_INTERNAL_START, json_block, _INTERNAL_END])
@@ -255,7 +258,7 @@ def _render_profile_bytes(
 
 
 def _format_bullets(items: list[ProfileItem]) -> str:
-    return "\n".join(f"- {item.text}" for item in items)
+    return "\n".join(f"- {_flatten_item_text(item.text)}" for item in items)
 
 
 def _scan_unique_space_cards(memory_home: Path, space_id: str) -> list[Card]:
@@ -278,9 +281,9 @@ def _candidate_score(
     tokens: list[str],
 ) -> int | None:
     """Match tokens strictly against title, tags, and profile_hint (never body)."""
-    title_norm = _normalize_text(card.title)
-    tags_norm = _normalize_text(" ".join(card.tags))
-    hint_norm = _normalize_text(card.profile_hint or "")
+    title_norm = normalize_text(card.title)
+    tags_norm = normalize_text(" ".join(card.tags))
+    hint_norm = normalize_text(card.profile_hint or "")
     combined = " ".join(part for part in (title_norm, tags_norm, hint_norm) if part)
 
     if not all(tok in combined for tok in tokens):
@@ -354,11 +357,38 @@ class ProfileStore:
         version, updated, title, items = _parse_profile_bytes(raw_bytes)
         return (raw_bytes, version, updated, title, items)
 
-    def _is_source_valid(self, src: ProfileSource) -> bool:
-        try:
-            card = self.index.resolve(src.space_id, src.card_id)
-        except MemDockError:
+    def _snapshot_referenced_spaces(
+        self,
+        items: list[ProfileItem],
+    ) -> dict[str, dict[str, Card] | None]:
+        """Scan each referenced space at most once directly from disk for one request."""
+        space_ids = {
+            src.space_id
+            for item in items
+            if item.confirmed is True and item.sources
+            for src in item.sources
+        }
+        snapshot: dict[str, dict[str, Card] | None] = {}
+        for space_id in space_ids:
+            try:
+                cards = _scan_unique_space_cards(self.config.memory_home, space_id)
+            except MemDockError:
+                snapshot[space_id] = None
+            else:
+                snapshot[space_id] = {
+                    card.id: card for card in cards if card.id is not None
+                }
+        return snapshot
+
+    @staticmethod
+    def _is_source_valid_in_snapshot(
+        src: ProfileSource,
+        snapshot: dict[str, dict[str, Card] | None],
+    ) -> bool:
+        space_cards = snapshot.get(src.space_id)
+        if space_cards is None:
             return False
+        card = space_cards.get(src.card_id)
         return (
             card is not None
             and card.is_active
@@ -366,11 +396,17 @@ class ProfileStore:
             and card.version == src.card_version
         )
 
-    def _is_item_live(self, item: ProfileItem) -> bool:
+    def _is_item_live_in_snapshot(
+        self,
+        item: ProfileItem,
+        snapshot: dict[str, dict[str, Card] | None],
+    ) -> bool:
         return (
             item.confirmed is True
             and len(item.sources) >= 1
-            and all(self._is_source_valid(src) for src in item.sources)
+            and all(
+                self._is_source_valid_in_snapshot(src, snapshot) for src in item.sources
+            )
         )
 
     def _build_profile_entry(
@@ -382,7 +418,10 @@ class ProfileStore:
         if not path.is_file():
             return None
         _raw_bytes, version, updated, title, items = self._load_profile_doc()
-        live_items = [item for item in items if self._is_item_live(item)]
+        snapshot = self._snapshot_referenced_spaces(items)
+        live_items = [
+            item for item in items if self._is_item_live_in_snapshot(item, snapshot)
+        ]
         if not live_items:
             if not include_empty:
                 return None
@@ -396,8 +435,8 @@ class ProfileStore:
                 version=version,
                 snippet="暂无生效偏好条目",
             )
-        snippet = _truncate_lead(
-            "；".join(" ".join(item.text.splitlines()).strip() for item in live_items),
+        snippet = truncate_lead(
+            "；".join(_flatten_item_text(item.text) for item in live_items),
             _SNIPPET_MAX_LEN,
         )
         return IndexEntry(
@@ -418,7 +457,10 @@ class ProfileStore:
     def read_profile_for_normal_session(self) -> dict[str, Any]:
         """Pure read-only profile payload with zero source/space/path leakage."""
         _raw_bytes, version, updated, title, items = self._load_profile_doc()
-        live_items = [item for item in items if self._is_item_live(item)]
+        snapshot = self._snapshot_referenced_spaces(items)
+        live_items = [
+            item for item in items if self._is_item_live_in_snapshot(item, snapshot)
+        ]
         return {
             "id": PROFILE_ID,
             "layer": "profile",
@@ -464,14 +506,14 @@ class ProfileStore:
                 ErrorCode.INVALID_ARGUMENT,
                 "layer must be one of profile, L0, L1, or L2.",
             )
-        offset = _parse_cursor(cursor)
+        offset = parse_cursor(cursor)
 
         if layer == "profile":
             profile_entry = self._build_profile_entry(include_empty=True)
             entries = [profile_entry] if profile_entry is not None else []
             return self._paginate(entries, offset, limit)
 
-        normalized_query = _normalize_text(query) if query is not None else ""
+        normalized_query = normalize_text(query) if query is not None else ""
         tokens = normalized_query.split() if normalized_query else []
 
         candidates: list[tuple[int, Card]] = []
@@ -506,7 +548,7 @@ class ProfileStore:
             assert card.id is not None
             assert card.profile_hint is not None
             tok = self.tokens.issue(card.space_id, card.id, card.version)
-            snippet = _truncate_lead(
+            snippet = truncate_lead(
                 " ".join(card.profile_hint.split()),
                 _SNIPPET_MAX_LEN,
             )
@@ -515,7 +557,7 @@ class ProfileStore:
                     id=tok,
                     layer=card.layer,
                     title=card.title,
-                    status_summary=_status_summary(card),
+                    status_summary=status_summary(card),
                     business_fact_as_of=card.business_fact_as_of,
                     updated=card.updated,
                     version=card.version,
@@ -571,11 +613,14 @@ class ProfileStore:
         """Pure read-only curation view marking live status and editability per item."""
         allowed_set = set(self._validate_allowed_spaces(allowed_spaces))
         _raw_bytes, version, updated, title, items = self._load_profile_doc()
+        snapshot = self._snapshot_referenced_spaces(items)
 
         rendered_items: list[dict[str, Any]] = []
         for item in items:
-            is_live = self._is_item_live(item)
-            editable = all(src.space_id in allowed_set for src in item.sources)
+            is_live = self._is_item_live_in_snapshot(item, snapshot)
+            editable = bool(item.sources) and all(
+                src.space_id in allowed_set for src in item.sources
+            )
             item_payload: dict[str, Any] = {
                 "item_id": item.item_id,
                 "text": item.text,

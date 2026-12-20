@@ -245,6 +245,11 @@ def load_config(memory_home: Path) -> HubConfig:
 
     for entry in raw_bindings:
         binding = _parse_binding(entry)
+        if binding.space_id.lower() == "private":
+            raise MemDockError(
+                ErrorCode.SPACE_UNBOUND,
+                "Reserved space_id 'private' is not allowed.",
+            )
         ws_key = canonical_key(binding.workspace)
         if ws_key in seen_workspaces:
             raise MemDockError(

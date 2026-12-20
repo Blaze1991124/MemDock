@@ -210,6 +210,9 @@ def test_duplicate_workspace_binding_raises_space_unbound(
     "bad_space_id",
     [
         "",
+        "private",
+        "Private",
+        "PRIVATE",
         "../work",
         "work/sub",
         "work\\sub",
@@ -230,7 +233,10 @@ def test_invalid_space_id_rejected(
     )
     with pytest.raises(MemDockError) as exc_info:
         load_config(sandbox_home.memory_home)
-    assert exc_info.value.code in {ErrorCode.INVALID_ARGUMENT, ErrorCode.SPACE_UNBOUND}
+    if bad_space_id.lower() == "private":
+        assert exc_info.value.code == ErrorCode.SPACE_UNBOUND
+    else:
+        assert exc_info.value.code in {ErrorCode.INVALID_ARGUMENT, ErrorCode.SPACE_UNBOUND}
 
 
 def test_resolve_session_binding_explicit_and_roots(

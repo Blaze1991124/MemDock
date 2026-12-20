@@ -73,7 +73,7 @@ class IndexBackend(Protocol):
     def resolve(self, bound_space: str, card_id: str) -> Card | None: ...
 
 
-def _normalize_text(text: str) -> str:
+def normalize_text(text: str) -> str:
     """Casefold and collapse whitespace runs into single spaces."""
     return " ".join(text.casefold().split())
 
@@ -96,10 +96,11 @@ def _validate_search_args(
             ErrorCode.INVALID_ARGUMENT,
             "layer must be one of L0, L1, or L2.",
         )
-    return _parse_cursor(cursor)
+    return parse_cursor(cursor)
 
 
-def _parse_cursor(cursor: str | None) -> int:
+def parse_cursor(cursor: str | None) -> int:
+    """Parse an offset pagination cursor into a non-negative integer offset."""
     if cursor is None:
         return 0
     if not isinstance(cursor, str):
@@ -110,7 +111,8 @@ def _parse_cursor(cursor: str | None) -> int:
     return int(raw)
 
 
-def _status_summary(card: Card) -> str:
+def status_summary(card: Card) -> str:
+    """Return a concise layer-appropriate lifecycle or validity summary for a card."""
     if card.layer == "L0":
         return card.lifecycle or "active"
     if card.layer == "L1":
@@ -120,9 +122,9 @@ def _status_summary(card: Card) -> str:
     return "unknown"
 
 
-def _extract_meta_values(card: Card) -> list[str]:
-    values: list[str] = list(card.tags)
-    for key in _METADATA_FIELDS:
+def _extract_frontmatter_strings(card: Card, *keys: str) -> list[str]:
+    values: list[str] = []
+    for key in keys:
         raw = card.frontmatter.get(key)
         if raw is None or isinstance(raw, bool):
             continue
@@ -139,7 +141,56 @@ def _extract_meta_values(card: Card) -> list[str]:
     return values
 
 
-def _truncate_lead(text: str, max_len: int = _SNIPPET_MAX_LEN) -> str:
+def _extract_meta_values(card: Card) -> list[str]:
+    return [*card.tags, *_extract_frontmatter_strings(card, *_METADATA_FIELDS)]
+
+
+_PREFIX_FILTER_KEYS: frozenset[str] = frozenset({"project", "scope", "tag"})
+
+
+def _parse_query_filters(
+    query: str | None,
+) -> tuple[list[tuple[str, str]], list[str], str]:
+    """Split optional `project:`/`scope:`/`tag:` filters from free-text tokens."""
+    if query is None:
+        return ([], [], "")
+    filters: list[tuple[str, str]] = []
+    free_tokens: list[str] = []
+    for raw_tok in query.split():
+        if ":" in raw_tok:
+            key_raw, val_raw = raw_tok.split(":", 1)
+            key = key_raw.casefold()
+            val_norm = normalize_text(val_raw)
+            if key in _PREFIX_FILTER_KEYS and val_norm:
+                filters.append((key, val_norm))
+                continue
+        norm_tok = normalize_text(raw_tok)
+        if norm_tok:
+            free_tokens.append(norm_tok)
+    return (filters, free_tokens, " ".join(free_tokens))
+
+
+def _matches_prefix_filters(card: Card, filters: list[tuple[str, str]]) -> bool:
+    for key, val_cf in filters:
+        if key == "project":
+            candidates = [
+                normalize_text(v)
+                for v in _extract_frontmatter_strings(card, "project", "scope_id")
+            ]
+        elif key == "scope":
+            candidates = [
+                normalize_text(v)
+                for v in _extract_frontmatter_strings(card, "scope_id", "scope_type")
+            ]
+        else:
+            candidates = [normalize_text(tag) for tag in card.tags]
+        if not any(val_cf in cand for cand in candidates):
+            return False
+    return True
+
+
+def truncate_lead(text: str, max_len: int = _SNIPPET_MAX_LEN) -> str:
+    """Truncate text to max_len characters, appending ellipsis when shortened."""
     if len(text) <= max_len:
         return text
     return text[: max_len - 3] + "..."
@@ -153,10 +204,10 @@ def _build_snippet(
 ) -> str:
     body_single = " ".join(card.body.split())
     if not body_single:
-        return _truncate_lead(" ".join(card.title.split()))
+        return truncate_lead(" ".join(card.title.split()))
 
     if not body_matched or not normalized_query:
-        return _truncate_lead(body_single)
+        return truncate_lead(body_single)
 
     if len(body_single) <= _SNIPPET_MAX_LEN:
         return body_single
@@ -171,7 +222,7 @@ def _build_snippet(
             if pos != -1 and (best is None or pos < best[0]):
                 best = (pos, len(tok))
         if best is None:
-            return _truncate_lead(body_single)
+            return truncate_lead(body_single)
         match_idx, match_len = best
 
     match_idx = min(match_idx, max(0, len(body_single) - 1))
@@ -195,9 +246,9 @@ def _score_card(
     tokens: list[str],
 ) -> tuple[int, bool] | None:
     """Return (score, body_matched) if card matches all tokens, else None."""
-    title_norm = _normalize_text(card.title)
-    meta_norm = _normalize_text(" ".join(_extract_meta_values(card)))
-    body_norm = _normalize_text(card.body)
+    title_norm = normalize_text(card.title)
+    meta_norm = normalize_text(" ".join(_extract_meta_values(card)))
+    body_norm = normalize_text(card.body)
     combined_norm = " ".join(part for part in (title_norm, meta_norm, body_norm) if part)
 
     if not all(tok in combined_norm for tok in tokens):
@@ -234,7 +285,7 @@ def _to_index_entry(
         id=card.id,
         layer=card.layer,
         title=card.title,
-        status_summary=_status_summary(card),
+        status_summary=status_summary(card),
         business_fact_as_of=card.business_fact_as_of,
         updated=card.updated,
         version=card.version,
@@ -245,11 +296,32 @@ def _to_index_entry(
 _IGNORED_INDEX_FILENAMES = frozenset({"memory_index.md", "l1_catalog.md"})
 
 
+def _is_entry_junction(entry: os.DirEntry[str]) -> bool:
+    is_junction = getattr(entry, "is_junction", None)
+    if callable(is_junction):
+        try:
+            return bool(is_junction())
+        except OSError:
+            return False
+    return False
+
+
+def _is_path_junction(path: Path) -> bool:
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction):
+        try:
+            return bool(is_junction())
+        except OSError:
+            return False
+    return False
+
+
 def _iter_managed_md_entries(
     root_dir: Path,
-) -> list[tuple[Path, int, int, bool]]:
-    """Collect (path, mtime_ns, size, is_symlink) under a managed subdir without following symlinks."""
-    results: list[tuple[Path, int, int, bool]] = []
+    space_root: Path,
+) -> list[tuple[Path, int, int, int, bool]]:
+    """Collect (path, mtime_ns, size, ino, must_reload) without following links or junctions."""
+    results: list[tuple[Path, int, int, int, bool]] = []
     stack: list[Path] = [root_dir]
     while stack:
         current = stack.pop()
@@ -262,38 +334,50 @@ def _iter_managed_md_entries(
             name = entry.name
             if name.startswith(".") or name.lower() == "private":
                 continue
-            is_link = entry.is_symlink()
+            is_link = entry.is_symlink() or _is_entry_junction(entry)
             if not is_link and entry.is_dir(follow_symlinks=False):
                 stack.append(Path(entry.path))
+                continue
+            if is_link:
+                entry_path = Path(entry.path)
+                if not name.lower().endswith(".md") or name.lower() in _IGNORED_INDEX_FILENAMES:
+                    # Never descend blindly into symlinks or NTFS junctions; reject escapes.
+                    assert_within_root(entry_path, space_root)
+                    continue
+                results.append((entry_path, -1, -1, -1, True))
                 continue
             if not name.lower().endswith(".md"):
                 continue
             if name.lower() in _IGNORED_INDEX_FILENAMES:
                 continue
-            if is_link:
-                results.append((Path(entry.path), -1, -1, True))
-            elif entry.is_file(follow_symlinks=False):
+            if entry.is_file(follow_symlinks=False):
                 try:
                     st = entry.stat(follow_symlinks=False)
                 except OSError:
-                    results.append((Path(entry.path), -1, -1, True))
+                    results.append((Path(entry.path), -1, -1, -1, True))
                 else:
-                    results.append((Path(entry.path), st.st_mtime_ns, st.st_size, False))
+                    # On POSIX DirEntry.stat().st_ino is the real inode; on Windows it is 0
+                    # (FindFirstFileW omits file index), so fall back to st_ctime_ns (NTFS
+                    # creation timestamp) which changes on atomic os.replace at zero syscall cost.
+                    identity = st.st_ino if st.st_ino != 0 else st.st_ctime_ns
+                    results.append(
+                        (Path(entry.path), st.st_mtime_ns, st.st_size, identity, False)
+                    )
     return results
 
 
 class ScanIndexBackend:
-    """Space-scoped scan backend with per-process (mtime_ns, size) search cache.
+    """Space-scoped scan backend with per-process (mtime_ns, size, ino) search cache.
 
-    ``search()`` reuses parsed cards whose ``(mtime_ns, size)`` are unchanged while
-    detecting file additions, removals, moves, modifications, and symlinks.
-    ``resolve()`` always reads directly from disk so ``mem_read``, write version
-    checks, and profile revocation checks never trust cached state.
+    ``search()`` reuses parsed cards whose ``(mtime_ns, size, ino)`` are unchanged while
+    detecting file additions, removals, moves, modifications, inode replacements, and
+    symlinks/junctions. ``resolve()`` always reads directly from disk so ``mem_read``,
+    write version checks, and profile revocation checks never trust cached state.
     """
 
     def __init__(self, memory_home: Path) -> None:
         self.memory_home = memory_home
-        self._cache: dict[str, dict[str, tuple[int, int, Card]]] = {}
+        self._cache: dict[str, dict[str, tuple[int, int, int, Card]]] = {}
 
     def invalidate(self, bound_space: str | None = None) -> None:
         """Immediately evict cached search entries for bound_space (or all spaces)."""
@@ -323,30 +407,34 @@ class ScanIndexBackend:
             return []
 
         prev_cache = self._cache.get(bound_space, {})
-        next_cache: dict[str, tuple[int, int, Card]] = {}
+        next_cache: dict[str, tuple[int, int, int, Card]] = {}
         cards: list[Card] = []
 
         for dir_name in sorted(MANAGED_DIR_TO_LAYER):
             subdir = space_root / dir_name
-            if subdir.is_symlink():
-                assert_within_root(subdir, space_root)
-            if not subdir.is_dir():
+            if not subdir.exists() and not subdir.is_symlink() and not _is_path_junction(subdir):
                 continue
-            for file_path, mtime_ns, size, must_reload in _iter_managed_md_entries(subdir):
+            resolved_subdir = assert_within_root(subdir, space_root)
+            if not resolved_subdir.is_dir():
+                continue
+            for file_path, mtime_ns, size, ino, must_reload in _iter_managed_md_entries(
+                resolved_subdir, space_root
+            ):
                 key = os.path.normcase(str(file_path))
                 cached = None if must_reload else prev_cache.get(key)
-                if cached is not None and cached[0] == mtime_ns and cached[1] == size:
-                    card = cached[2]
+                if (
+                    cached is not None
+                    and cached[0] == mtime_ns
+                    and cached[1] == size
+                    and cached[2] == ino
+                ):
+                    card = cached[3]
                 else:
                     card = load_card(bound_space, space_root, file_path)
-                    if not must_reload:
-                        try:
-                            st = file_path.stat()
-                            mtime_ns, size = st.st_mtime_ns, st.st_size
-                        except OSError:
-                            mtime_ns, size = -1, -1
+                    # Keep the DirEntry stat fingerprint (mtime_ns, size, ino-or-ctime)
+                    # directly so subsequent os.scandir() hits match without extra syscalls.
                 if not must_reload and mtime_ns >= 0:
-                    next_cache[key] = (mtime_ns, size, card)
+                    next_cache[key] = (mtime_ns, size, ino, card)
                 cards.append(card)
 
         cards.sort(key=lambda c: c.rel_path)
@@ -370,11 +458,22 @@ class ScanIndexBackend:
         cards = self._scan_unique_cards_cached(bound_space)
         eligible = [card for card in cards if card.is_active and card.id is not None]
 
-        normalized_query = _normalize_text(query) if query is not None else ""
-        tokens: list[str] = normalized_query.split() if normalized_query else []
+        prefix_filters, tokens, normalized_query = _parse_query_filters(query)
+        if prefix_filters:
+            eligible = [
+                card for card in eligible if _matches_prefix_filters(card, prefix_filters)
+            ]
+
         if not tokens:
-            target_layer = layer if layer is not None else "L0"
-            filtered = [card for card in eligible if card.layer == target_layer]
+            if prefix_filters:
+                filtered = (
+                    [card for card in eligible if card.layer == layer]
+                    if layer is not None
+                    else list(eligible)
+                )
+            else:
+                target_layer = layer if layer is not None else "L0"
+                filtered = [card for card in eligible if card.layer == target_layer]
             filtered.sort(key=lambda c: (c.title, c.id or ""))
             filtered.sort(key=lambda c: c.updated or "", reverse=True)
             ranked: list[tuple[Card, bool]] = [(card, False) for card in filtered]

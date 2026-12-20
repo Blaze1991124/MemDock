@@ -8,6 +8,7 @@ import subprocess
 from memdock.cards import L1_VALID_VALIDITY, load_card, scan_space_cards
 from memdock.config import SpaceBinding
 from memdock.errors import ErrorCode, MemDockError
+from memdock.security import assert_within_root
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 
@@ -20,7 +21,15 @@ def run_core_guard(
 ) -> None:
     """Verify structural, encoding, layer, parent, and uniqueness invariants for a card."""
     try:
-        raw_bytes = card_path.read_bytes()
+        resolved_card_path = assert_within_root(card_path, space_root)
+    except MemDockError as exc:
+        raise MemDockError(
+            ErrorCode.GUARD_FAILED,
+            "Card failed schema or containment verification.",
+        ) from exc
+
+    try:
+        raw_bytes = resolved_card_path.read_bytes()
     except OSError as exc:
         raise MemDockError(
             ErrorCode.GUARD_FAILED,
@@ -42,7 +51,7 @@ def run_core_guard(
         ) from exc
 
     try:
-        card = load_card(space_id, space_root, card_path)
+        card = load_card(space_id, space_root, resolved_card_path)
     except MemDockError as exc:
         raise MemDockError(
             ErrorCode.GUARD_FAILED,

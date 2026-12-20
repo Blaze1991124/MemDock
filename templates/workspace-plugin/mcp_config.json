@@ -1,13 +1,18 @@
 {
   "mcpServers": {
     "<SPACE_ID>": {
-      "command": "<MEMDOCK_REPO_PATH>\\.venv\\Scripts\\memdock-server.exe",
+      "command": "<MEMDOCK_REPO_PATH>\\.venv\\Scripts\\python.exe",
       "args": [
+        "-m",
+        "memdock.server",
         "--memory-home",
         "<MEMORY_HOME>",
         "--workspace",
         "<WORKSPACE_ROOT>"
-      ]
+      ],
+      "env": {
+        "PYTHONUTF8": "1"
+      }
     }
   }
 }

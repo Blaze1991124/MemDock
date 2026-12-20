@@ -1,13 +1,13 @@
 {
-  "memory-hub-<SPACE_ID>-write-gate": {
+  "memory-hub-<SPACE_ID>-gate": {
     "PreToolUse": [
       {
-        "matcher": "call_mcp_tool|mem_write|.*mem_write",
+        "matcher": "call_mcp_tool|mem_index|mem_read|mem_write|.*mem_(index|read|write)",
         "hooks": [
           {
             "type": "command",
-            "command": "\"<MEMDOCK_REPO_PATH>\\.venv\\Scripts\\python.exe\" \"<MEMDOCK_REPO_PATH>\\templates\\workspace-plugin\\hooks\\mem_write_gate.py\"",
-            "timeout": 5
+            "command": "\"<MEMDOCK_REPO_PATH>\\.venv\\Scripts\\python.exe\" \"<MEMDOCK_REPO_PATH>\\templates\\workspace-plugin\\hooks\\mem_write_gate.py\" --memory-home \"<MEMORY_HOME>\" --expected-space \"<SPACE_ID>\" --expected-server \"memory-hub-<SPACE_ID>_<SPACE_ID>\" --write-policy \"ask_all\"",
+            "timeout": 10
           }
         ]
       }

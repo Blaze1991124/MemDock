@@ -1,19 +1,20 @@
 {
   "mcpServers": {
-    "memory-hub-curation": {
-      "command": "uv",
+    "curation": {
+      "command": "<MEMDOCK_REPO_PATH>\\.venv\\Scripts\\python.exe",
       "args": [
-        "--directory",
-        "<MEMDOCK_REPO_PATH>",
-        "run",
-        "memdock-server",
+        "-m",
+        "memdock.server",
         "--memory-home",
         "<MEMORY_HOME>",
         "--mode",
         "profile_curation",
         "--allowed-spaces",
         "<SPACE_1,SPACE_2>"
-      ]
+      ],
+      "env": {
+        "PYTHONUTF8": "1"
+      }
     }
   }
 }

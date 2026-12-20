@@ -86,6 +86,12 @@ def _extract_server_from_direct_name(name: str, inner_tool: str) -> str | None:
         suffix = f"{sep}{inner_tool}"
         if name.endswith(suffix) and len(name) > len(suffix):
             return name[: -len(suffix)]
+    suffix = f"_{inner_tool}"
+    if name.endswith(suffix) and len(name) > len(suffix):
+        prefix = name[: -len(suffix)]
+        if prefix.startswith("mcp_"):
+            prefix = prefix[4:]
+        return prefix if prefix else None
     return None
 
 
@@ -157,7 +163,10 @@ def _load_workspace_bindings(memory_home: Path) -> dict[str, str] | None:
         ws = item.get("workspace")
         sid = item.get("space_id")
         if isinstance(ws, str) and ws.strip() and isinstance(sid, str) and sid.strip():
-            mapping[_canonical_key(ws)] = sid.strip()
+            key = _canonical_key(ws)
+            if key in mapping:
+                return None
+            mapping[key] = sid.strip()
     return mapping
 
 
@@ -168,25 +177,33 @@ def _check_workspace_alignment(
     memory_home: str | None,
     expected_space: str | None,
     expected_server: str | None,
+    mode: str = "normal",
 ) -> str | None:
     """Return a deny reason string if workspace/server alignment fails, else None."""
-    if expected_server and server_name and server_name != expected_server:
+    if expected_server and server_name != expected_server:
+        actual_desc = f"'{server_name}'" if server_name is not None else "<missing>"
         return (
-            f"Memory Hub alignment mismatch: MCP server '{server_name}' "
+            f"Memory Hub alignment mismatch: MCP server {actual_desc} "
             f"does not match expected server '{expected_server}' for this workspace."
         )
+
+    if mode == "profile_curation":
+        return None
 
     if not memory_home or not expected_space:
         return None
 
     bindings = _load_workspace_bindings(Path(memory_home))
     if bindings is None:
-        return "Memory Hub alignment check failed: unable to read MemoryHome config.toml."
+        return "Memory Hub alignment check failed: unable to read or validate MemoryHome config.toml."
 
     ws_paths_raw = payload.get("workspacePaths")
     candidates: list[str] = []
+    using_workspace_paths = False
     if isinstance(ws_paths_raw, list):
         candidates = [p for p in ws_paths_raw if isinstance(p, str) and p.strip()]
+        if candidates:
+            using_workspace_paths = True
     if not candidates:
         raw_cwd = payload.get("cwd")
         if isinstance(raw_cwd, str) and raw_cwd.strip():
@@ -203,6 +220,9 @@ def _check_workspace_alignment(
         key = _canonical_key(raw_ws)
         if key in bindings:
             matched_spaces.add(bindings[key])
+            continue
+        if using_workspace_paths:
+            # Strict exact canonical match on workspacePaths: unbound nested subfolders never inherit parent space.
             continue
         # When only cwd is available (subdirectory inside a bound workspace), check ancestor roots.
         cur = Path(key)
@@ -226,6 +246,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--memory-home", default=None)
     parser.add_argument("--expected-space", default=None)
     parser.add_argument("--expected-server", default=None)
+    parser.add_argument(
+        "--mode",
+        choices=("normal", "profile_curation"),
+        default="normal",
+    )
     parser.add_argument(
         "--write-policy",
         choices=("ask_all", "ask_delete_only", "auto"),
@@ -295,6 +320,7 @@ def main(argv: list[str] | None = None) -> int:
         memory_home=args.memory_home,
         expected_space=args.expected_space,
         expected_server=args.expected_server,
+        mode=args.mode,
     )
     if deny_reason is not None:
         return _emit({"decision": "deny", "reason": deny_reason})
@@ -315,10 +341,10 @@ def main(argv: list[str] | None = None) -> int:
             }
         )
 
-    action = tool_args.get("action")
-    if args.write_policy == "ask_all":
+    if args.mode == "profile_curation" or args.write_policy == "ask_all":
         return _emit({"decision": "force_ask", "reason": _build_reason(payload, tool_args)})
 
+    action = tool_args.get("action")
     if args.write_policy == "ask_delete_only":
         if action in {"create", "update"}:
             return _emit({"decision": "allow"})

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -347,7 +349,18 @@ def test_create_update_replace_unchanged_and_delete_to_trash(
     _assert_no_private_or_physical_paths(deleted, sandbox_home)
     assert index.resolve("work", card_id) is None
     assert index.search("work", query="API Migration").items == []
-    assert len(list(trash_dir.iterdir())) == 1
+    trash_md_files = list(trash_dir.glob("*.md"))
+    trash_meta_files = list(trash_dir.glob("*.meta.json"))
+    assert len(trash_md_files) == 1
+    assert len(trash_meta_files) == 1
+    meta = json.loads(trash_meta_files[0].read_text(encoding="utf-8"))
+    assert meta["space_id"] == "work"
+    assert meta["card_id"] == card_id
+    assert meta["rel_path"] == f"L0/{card_id}.md"
+    assert meta["layer"] == "L0"
+    assert meta["managed_dir"] == "L0"
+    assert meta["version"] == created["version"]
+    assert meta["deleted_at"]
     assert len(list(backups_dir.iterdir())) == 2
 
     # 5. Cross-space, nonexistent, and trashed IDs return IDENTICAL NOT_FOUND payload
@@ -826,6 +839,144 @@ def test_lock_timeout_when_lock_held(sandbox_home: SandboxEnv) -> None:
         evidence="test",
     )
     assert created["status"] == "created"
+
+
+def test_stale_lock_recovery_and_write_failure_cleanup(
+    sandbox_home: SandboxEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock_path = sandbox_home.private_dir / "locks" / "stale_test.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Spawn a short-lived process and wait for exit to obtain a provably dead PID.
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead_pid = proc.pid
+    proc.wait(timeout=5.0)
+
+    lock_path.write_text(
+        json.dumps({"pid": dead_pid, "created_at": time.time() - 5.0}),
+        encoding="utf-8",
+    )
+    with FileLock(lock_path, timeout_seconds=0.5, stale_grace_seconds=0.5):
+        payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        assert payload["pid"] == os.getpid()
+    assert not lock_path.exists()
+
+    # Unparseable fresh lockfile must NOT be reclaimed and must time out cleanly.
+    lock_path.write_text("corrupt", encoding="utf-8")
+    with pytest.raises(MemDockError) as exc_corrupt:
+        with FileLock(lock_path, timeout_seconds=0.08, stale_grace_seconds=0.0):
+            pass
+    assert exc_corrupt.value.code == ErrorCode.LOCK_TIMEOUT.value
+    lock_path.unlink(missing_ok=True)
+
+    # Failure in os.write after O_CREAT|O_EXCL closes fd and removes orphan lockfile.
+    def failing_write(_fd: int, _data: bytes) -> int:
+        raise OSError("simulated write failure")
+
+    monkeypatch.setattr("memdock.writer.os.write", failing_write)
+    with pytest.raises(OSError, match="simulated write failure"):
+        with FileLock(lock_path, timeout_seconds=0.5):
+            pass
+    assert not lock_path.exists()
+
+
+def test_toctou_version_conflict_and_guard_containment_before_read(
+    sandbox_home: SandboxEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_writes(sandbox_home)
+    writer, index = _make_writer(sandbox_home)
+
+    created = writer.write_card(
+        "work",
+        "create",
+        layer="L1",
+        changes={"title": "TOCTOU Card", "body": "initial body"},
+        summary="seed card",
+        evidence="test",
+    )
+    card_id = created["id"]
+    orig_card = index.resolve("work", card_id)
+    assert orig_card is not None
+    backups_dir = sandbox_home.private_dir / "backups"
+    trash_dir = sandbox_home.private_dir / "trash"
+
+    # Simulate external modification between index.resolve() and card_path.read_bytes().
+    real_resolve = index.resolve
+
+    def mutating_resolve(bound_space: str, target_id: str) -> Any:
+        card = real_resolve(bound_space, target_id)
+        if card is not None and card.id == card_id:
+            card.file_path.write_text(
+                card.file_path.read_text(encoding="utf-8") + "\nexternal edit\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+        return card
+
+    monkeypatch.setattr(index, "resolve", mutating_resolve)
+
+    with pytest.raises(MemDockError) as upd_exc:
+        writer.write_card(
+            "work",
+            "update",
+            card_id=card_id,
+            base_version=created["version"],
+            changes={"body": "should conflict"},
+            summary="toctou update",
+            evidence="test",
+        )
+    assert upd_exc.value.code == ErrorCode.VERSION_CONFLICT.value
+    assert list(backups_dir.iterdir()) == []
+
+    # Refresh version and repeat for delete TOCTOU.
+    current_ver = compute_version(orig_card.file_path.read_bytes())
+    with pytest.raises(MemDockError) as del_exc:
+        writer.write_card(
+            "work",
+            "delete",
+            card_id=card_id,
+            base_version=current_ver,
+            summary="toctou delete",
+            evidence="test",
+        )
+    assert del_exc.value.code == ErrorCode.VERSION_CONFLICT.value
+    assert orig_card.file_path.is_file()
+    assert list(backups_dir.iterdir()) == []
+    assert list(trash_dir.iterdir()) == []
+
+    # Direct atomic_write_with_backup expected_orig_bytes mismatch raises VERSION_CONFLICT.
+    with pytest.raises(MemDockError) as aw_exc:
+        atomic_write_with_backup(
+            sandbox_home.memory_home,
+            orig_card.file_path,
+            b"---\nid: x\nlayer: L1\nvalidity: current\n---\nnew\n",
+            backup_id=f"work_{card_id}",
+            expected_orig_bytes=b"stale bytes",
+        )
+    assert aw_exc.value.code == ErrorCode.VERSION_CONFLICT.value
+
+    # run_core_guard rejects path outside space_root BEFORE calling Path.read_bytes().
+    outside_card = sandbox_home.write_card(
+        "family",
+        "L1/outside.md",
+        {"id": "m_out001", "layer": "L1", "validity": "current"},
+        "family secret",
+    )
+    read_called = {"flag": False}
+    real_read_bytes = Path.read_bytes
+
+    def guarded_read_bytes(self: Path) -> bytes:
+        if self == outside_card:
+            read_called["flag"] = True
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded_read_bytes)
+    with pytest.raises(MemDockError) as guard_exc:
+        run_core_guard("work", sandbox_home.spaces["work"], outside_card, sandbox_home.memory_home)
+    assert guard_exc.value.code == ErrorCode.GUARD_FAILED.value
+    assert read_called["flag"] is False
 
 
 def test_l0_move_collision_fails_closed_without_overwriting(

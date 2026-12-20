@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
+import shutil
 import sys
 from typing import Any
 
@@ -24,7 +26,14 @@ _UTF8_BOM = b"\xef\xbb\xbf"
 
 
 def _log(level: str, message: str) -> None:
-    sys.stderr.write(f"[{level}] {message}\n")
+    line = f"[{level}] {message}\n"
+    buf = getattr(sys.stderr, "buffer", None)
+    if buf is not None:
+        buf.write(line.encode("utf-8", errors="replace"))
+        buf.flush()
+    else:
+        sys.stderr.write(line)
+        sys.stderr.flush()
 
 
 def _emit_text(text: str) -> None:
@@ -118,6 +127,7 @@ def inspect_legacy_memory(source_dir: Path) -> dict[str, Any]:
     missing_id_count = 0
     missing_business_fact_as_of_count = 0
     layer_conflict_files: list[str] = []
+    error_files: list[dict[str, str]] = []
     stem_to_paths: dict[str, list[str]] = defaultdict(list)
     id_to_paths: dict[str, list[str]] = defaultdict(list)
 
@@ -147,11 +157,18 @@ def inspect_legacy_memory(source_dir: Path) -> dict[str, Any]:
                 unclassified_files.append(rel_posix)
                 continue
 
-            card = load_card(
-                space_id="__inspect__",
-                space_root=resolved_source,
-                file_path=file_path,
-            )
+            try:
+                card = load_card(
+                    space_id="__inspect__",
+                    space_root=resolved_source,
+                    file_path=file_path,
+                )
+            except MemDockError as exc:
+                error_files.append({"path": rel_posix, "error": f"{exc.code}: {exc.message}"})
+                continue
+            except (OSError, UnicodeDecodeError) as exc:
+                error_files.append({"path": rel_posix, "error": f"{type(exc).__name__}: {exc}"})
+                continue
 
             if card.layer == "L0":
                 if card.managed_dir == "L0_Active":
@@ -200,6 +217,7 @@ def inspect_legacy_memory(source_dir: Path) -> dict[str, Any]:
         "missing_id_count": missing_id_count,
         "missing_business_fact_as_of_count": missing_business_fact_as_of_count,
         "layer_conflict_files": sorted(layer_conflict_files),
+        "error_files": sorted(error_files, key=lambda item: item["path"]),
         "duplicate_stems": sorted(
             stem for stem, paths in stem_to_paths.items() if len(paths) > 1
         ),
@@ -253,6 +271,8 @@ def _verify_staged_space(
     staged_rel_paths: list[str],
     expected_counts: dict[str, int],
     expected_active_ids: dict[str, set[str]],
+    *,
+    verify_index: bool | None = None,
 ) -> None:
     seen_ids: set[str] = set()
     actual_l0_active = 0
@@ -299,7 +319,12 @@ def _verify_staged_space(
             f"Staged card counts mismatch: expected {expected_counts}, got {actual_counts}.",
         )
 
-    if resolved_target.parent.name == "spaces" and resolved_target.name == space_id:
+    should_verify_index = (
+        verify_index
+        if verify_index is not None
+        else (resolved_target.parent.name == "spaces" and resolved_target.name == space_id)
+    )
+    if should_verify_index:
         backend = ScanIndexBackend(resolved_target.parent.parent)
         for layer in ("L0", "L1", "L2"):
             indexed_ids = _collect_all_active_ids(backend, space_id, layer)
@@ -328,12 +353,19 @@ def stage_legacy_memory(
             "Target space directory must not be equal to or inside source directory.",
         )
 
-    if not dry_run and target_space_dir.exists():
-        if not target_space_dir.is_dir() or any(target_space_dir.iterdir()):
+    target_lexists = os.path.lexists(target_space_dir)
+    existed_empty_dir = False
+    if not dry_run and target_lexists:
+        if (
+            os.path.islink(target_space_dir)
+            or not target_space_dir.is_dir()
+            or any(target_space_dir.iterdir())
+        ):
             raise MemDockError(
                 ErrorCode.GUARD_FAILED,
                 "Target space directory must be empty before staging.",
             )
+        existed_empty_dir = True
 
     candidates, skipped_index_files = _collect_stage_candidates(resolved_source, space_id)
     used_ids: set[str] = set()
@@ -353,57 +385,86 @@ def stage_legacy_memory(
     l1_non_current_count = 0
     expected_active_ids: dict[str, set[str]] = {"L0": set(), "L1": set(), "L2": set()}
     staged_rel_paths: list[str] = []
-
-    for rel_posix, src_path, card in candidates:
-        effective_id = card.id
-        if effective_id is None:
-            effective_id = _allocate_card_id(space_id, rel_posix, used_ids)
-            ids_assigned_count += 1
-            if not dry_run:
-                raw_text = src_path.read_bytes().decode("utf-8")
-                updated_text = update_frontmatter_lines(raw_text, {"id": effective_id})
-                out_bytes = updated_text.encode("utf-8")
-        elif not dry_run:
-            raw_bytes = src_path.read_bytes()
-            out_bytes = raw_bytes[3:] if raw_bytes.startswith(_UTF8_BOM) else raw_bytes
-
-        if not dry_run:
-            dst_path = resolved_target / Path(*rel_posix.split("/"))
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
-            dst_path.write_bytes(out_bytes)
-
-        staged_rel_paths.append(rel_posix)
-        if card.layer == "L0":
-            if card.managed_dir == "L0_Active":
-                l0_active_count += 1
-            elif card.managed_dir == "L0_Closed":
-                l0_closed_count += 1
-        elif card.layer == "L1":
-            if card.is_active:
-                l1_current_count += 1
-            else:
-                l1_non_current_count += 1
-        if card.is_active and card.layer in expected_active_ids:
-            expected_active_ids[card.layer].add(effective_id)
-
-    expected_counts = {
-        "staged_card_count": len(staged_rel_paths),
-        "l0_active_count": l0_active_count,
-        "l0_closed_count": l0_closed_count,
-        "l1_current_count": l1_current_count,
-        "l1_non_current_count": l1_non_current_count,
-    }
-
     verified = False
-    if not dry_run:
-        _verify_staged_space(
-            resolved_target,
-            space_id,
-            staged_rel_paths,
-            expected_counts,
-            expected_active_ids,
-        )
-        verified = True
+    should_verify_index = (
+        resolved_target.parent.name == "spaces" and resolved_target.name == space_id
+    )
+
+    stage_root: Path | None = None
+    try:
+        stage_space: Path | None = None
+        if not dry_run:
+            resolved_target.parent.mkdir(parents=True, exist_ok=True)
+            stage_root = resolved_target.parent / f".memdock_stage_{secrets.token_hex(6)}"
+            stage_space = stage_root / "spaces" / space_id
+            stage_space.mkdir(parents=True, exist_ok=False)
+
+        for rel_posix, src_path, card in candidates:
+            effective_id = card.id
+            out_bytes: bytes | None = None
+            if effective_id is None:
+                effective_id = _allocate_card_id(space_id, rel_posix, used_ids)
+                ids_assigned_count += 1
+                if not dry_run:
+                    raw_bytes = src_path.read_bytes()
+                    if raw_bytes.startswith(_UTF8_BOM):
+                        raw_bytes = raw_bytes[3:]
+                    raw_text = raw_bytes.decode("utf-8")
+                    updated_text = update_frontmatter_lines(raw_text, {"id": effective_id})
+                    out_bytes = updated_text.encode("utf-8")
+            elif not dry_run:
+                raw_bytes = src_path.read_bytes()
+                out_bytes = raw_bytes[3:] if raw_bytes.startswith(_UTF8_BOM) else raw_bytes
+
+            if not dry_run and stage_space is not None and out_bytes is not None:
+                dst_path = stage_space / Path(*rel_posix.split("/"))
+                dst_path.parent.mkdir(parents=True, exist_ok=True)
+                dst_path.write_bytes(out_bytes)
+
+            staged_rel_paths.append(rel_posix)
+            if card.layer == "L0":
+                if card.managed_dir == "L0_Active":
+                    l0_active_count += 1
+                elif card.managed_dir == "L0_Closed":
+                    l0_closed_count += 1
+            elif card.layer == "L1":
+                if card.is_active:
+                    l1_current_count += 1
+                else:
+                    l1_non_current_count += 1
+            if card.is_active and card.layer in expected_active_ids:
+                expected_active_ids[card.layer].add(effective_id)
+
+        expected_counts = {
+            "staged_card_count": len(staged_rel_paths),
+            "l0_active_count": l0_active_count,
+            "l0_closed_count": l0_closed_count,
+            "l1_current_count": l1_current_count,
+            "l1_non_current_count": l1_non_current_count,
+        }
+
+        if not dry_run and stage_space is not None:
+            _verify_staged_space(
+                stage_space,
+                space_id,
+                staged_rel_paths,
+                expected_counts,
+                expected_active_ids,
+                verify_index=should_verify_index,
+            )
+            verified = True
+            if existed_empty_dir:
+                resolved_target.rmdir()
+                try:
+                    os.replace(stage_space, resolved_target)
+                except OSError:
+                    resolved_target.mkdir(exist_ok=True)
+                    raise
+            else:
+                os.replace(stage_space, resolved_target)
+    finally:
+        if stage_root is not None:
+            shutil.rmtree(stage_root, ignore_errors=True)
 
     return {
         "space_id": space_id,
@@ -493,6 +554,8 @@ def _log_inspect_warnings(report: dict[str, Any]) -> None:
         _log("WARN", f"{len(report['duplicate_ids'])} duplicate card IDs detected.")
     if report["unclassified_files"]:
         _log("WARN", f"{len(report['unclassified_files'])} unclassified markdown files detected.")
+    if report.get("error_files"):
+        _log("WARN", f"{len(report['error_files'])} managed cards failed to read/parse.")
 
 
 def _format_report(report: dict[str, Any], *, as_json: bool) -> str:
@@ -551,6 +614,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except MemDockError as exc:
         _log("ERROR", f"{exc.code}: {exc.message}")
+        return 1
+    except OSError as exc:
+        _log("ERROR", f"OS error ({type(exc).__name__}): {exc}")
         return 1
 
 

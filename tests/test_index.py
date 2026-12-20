@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from conftest import SandboxEnv
@@ -603,9 +605,24 @@ def test_inprocess_cache_detects_add_modify_move_remove_and_invalidate(
     assert [e.id for e in p1.items] == ["m_cache_1"]
     assert "work" in backend._cache
 
-    # Second search reuses cached card
-    p2 = backend.search("work", query="初始", layer="L1")
-    assert [e.id for e in p2.items] == ["m_cache_1"]
+    # Second search MUST reuse cached card without calling load_card again
+    import memdock.index as index_mod
+
+    orig_load = index_mod.load_card
+    load_calls = 0
+
+    def _counting_load(*args, **kwargs):
+        nonlocal load_calls
+        load_calls += 1
+        return orig_load(*args, **kwargs)
+
+    index_mod.load_card = _counting_load  # type: ignore[assignment]
+    try:
+        p2 = backend.search("work", query="初始", layer="L1")
+        assert [e.id for e in p2.items] == ["m_cache_1"]
+        assert load_calls == 0
+    finally:
+        index_mod.load_card = orig_load  # type: ignore[assignment]
 
     # Add new file on disk -> detected immediately without manual invalidate
     added_path = sandbox_home.write_card(
@@ -640,5 +657,101 @@ def test_inprocess_cache_detects_add_modify_move_remove_and_invalidate(
     backend.invalidate("work")
     assert "work" not in backend._cache
     assert [e.id for e in backend.search("work", query="全新", layer="L1").items] == ["m_cache_1"]
+
+
+def test_prefix_filter_queries_and_cache_inode_sensitivity(
+    sandbox_home: SandboxEnv,
+) -> None:
+    card_a = sandbox_home.write_card(
+        "work",
+        "L0/suiyuan_report.md",
+        {
+            "id": "m_sy_01",
+            "title": "周报摘要",
+            "layer": "L0",
+            "lifecycle": "active",
+            "project": "燧原项目",
+            "scope_id": "proj_suiyuan",
+            "tags": ["周报", "交付"],
+            "updated": "2026-04-12",
+        },
+        "AAAA",
+    )
+    sandbox_home.write_card(
+        "work",
+        "L1/suiyuan_rule.md",
+        {
+            "id": "m_sy_02",
+            "title": "验收规范",
+            "layer": "L1",
+            "validity": "current",
+            "scope_id": "proj_suiyuan_core",
+            "tags": ["规范"],
+            "updated": "2026-04-15",
+        },
+        "验收标准。",
+    )
+    sandbox_home.write_card(
+        "work",
+        "L0/other_report.md",
+        {
+            "id": "m_ot_01",
+            "title": "周报摘要",
+            "layer": "L0",
+            "lifecycle": "active",
+            "project": "其他项目",
+            "tags": ["周报"],
+            "updated": "2026-04-20",
+        },
+        "其他项目周报。",
+    )
+
+    backend = ScanIndexBackend(sandbox_home.memory_home)
+
+    # Combined prefix filter + free-text token
+    combined = backend.search("work", query="PROJECT:燧原 周报", limit=10)
+    assert [e.id for e in combined.items] == ["m_sy_01"]
+    assert set(combined.items[0].to_dict().keys()) == {
+        "id",
+        "layer",
+        "title",
+        "status_summary",
+        "business_fact_as_of",
+        "updated",
+        "version",
+        "snippet",
+    }
+
+    # Standalone prefix filter returns matching active cards across layers, sorted by updated desc
+    proj_only = backend.search("work", query="project:suiyuan", limit=10)
+    assert [e.id for e in proj_only.items] == ["m_sy_02", "m_sy_01"]
+
+    scope_only = backend.search("work", query="scope:suiyuan_core", limit=10)
+    assert [e.id for e in scope_only.items] == ["m_sy_02"]
+
+    tag_only = backend.search("work", query="tag:交付", limit=10)
+    assert [e.id for e in tag_only.items] == ["m_sy_01"]
+
+    # Cache inode sensitivity: replace card_a with same size and exact same mtime_ns
+    orig_stat = card_a.stat()
+    orig_text = card_a.read_text(encoding="utf-8")
+    replaced_text = orig_text.replace("AAAA", "BBBB")
+    assert len(replaced_text.encode("utf-8")) == len(orig_text.encode("utf-8"))
+
+    assert [e.id for e in backend.search("work", query="AAAA").items] == ["m_sy_01"]
+
+    temp_copy = card_a.parent / ".tmp_replace_ino.md"
+    temp_copy.write_text(replaced_text, encoding="utf-8", newline="\n")
+    os.utime(temp_copy, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+    new_ino = temp_copy.stat().st_ino
+    os.replace(temp_copy, card_a)
+    after_stat = card_a.stat()
+    assert after_stat.st_size == orig_stat.st_size
+    assert after_stat.st_mtime_ns == orig_stat.st_mtime_ns
+    assert after_stat.st_ino == new_ino
+    assert after_stat.st_ino != orig_stat.st_ino
+
+    assert backend.search("work", query="AAAA").items == []
+    assert [e.id for e in backend.search("work", query="BBBB").items] == ["m_sy_01"]
 
 
