@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "memdock"
+version = "0.1.0"
+description = "Independent local MCP memory hub implementing Memory Hub V1.3"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.6.0",
+]
+
+[project.scripts]
+memdock-server = "memdock.server:main"
+memdock-migrate = "memdock.migrate:main"
+memdock-bench = "memdock.benchmark:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/memdock"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,38 @@
+# MemDock example configuration (Memory Hub V1.3)
+# Copy this file to <MEMORY_HOME>/config.toml and replace placeholder paths.
+#
+# Double-gate write protection:
+#   Writing is allowed ONLY when BOTH top-level `read_only = false` AND the
+#   target `[profile]` or `[[bindings]]` entry has `read_only = false`
+#   (and the host enables verified per-call write approval).
+
+read_only = true
+
+[profile]
+read_only = true
+
+[[bindings]]
+workspace = "<WORK_WORKSPACE_ROOT>"
+space_id = "work"
+read_only = true
+# Optional space-specific writable frontmatter fields (example):
+# allowed_extra_fields = ["project", "scope_id", "owner", "review_due", "fact_status", "evidence_status", "authority"]
+# Optional fail-closed external guard command (example):
+# guard_command = ["python", "<MEMDOCK_REPO_PATH>/templates/guards/work_l0_guard.py"]
+# guard_timeout_seconds = 10
+
+[[bindings]]
+workspace = "<FAMILY_WORKSPACE_ROOT>"
+space_id = "family"
+read_only = true
+# allowed_extra_fields = []
+# guard_command = ["python", "<PATH_TO_OPTIONAL_GUARD>"]
+# guard_timeout_seconds = 10
+
+[[bindings]]
+workspace = "<INVESTING_WORKSPACE_ROOT>"
+space_id = "investing"
+read_only = true
+# allowed_extra_fields = []
+# guard_command = ["python", "<PATH_TO_OPTIONAL_GUARD>"]
+# guard_timeout_seconds = 10

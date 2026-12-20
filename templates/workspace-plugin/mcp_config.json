@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "memory-hub": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "<MEMDOCK_REPO_PATH>",
+        "run",
+        "memdock-server",
+        "--memory-home",
+        "<MEMORY_HOME>",
+        "--workspace",
+        "<WORKSPACE_ROOT>"
+      ]
+    }
+  }
+}
