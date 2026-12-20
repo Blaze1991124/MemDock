@@ -1,12 +1,12 @@
 {
-  "memory-hub-write-gate": {
+  "memory-hub-<SPACE_ID>-write-gate": {
     "PreToolUse": [
       {
         "matcher": "call_mcp_tool|mem_write|.*mem_write",
         "hooks": [
           {
             "type": "command",
-            "command": "python hooks/mem_write_gate.py",
+            "command": "\"<MEMDOCK_REPO_PATH>\\.venv\\Scripts\\python.exe\" \"<MEMDOCK_REPO_PATH>\\templates\\workspace-plugin\\hooks\\mem_write_gate.py\"",
             "timeout": 5
           }
         ]

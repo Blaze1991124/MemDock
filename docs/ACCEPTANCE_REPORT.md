@@ -1,9 +1,9 @@
-# MemDock 验收报告（Memory Hub V1.3 — 阶段 4 准备）
+# MemDock 验收报告（Memory Hub V1.3 — 阶段 4 正式切换完成）
 
 - **日期**：2026-12-20
 - **仓库**：`C:\Users\15680\Documents\MemDock`
 - **环境**：Windows (`win32`)、Python `3.12.15`、`uv`、`pytest-9.2.0`、`anyio-4.16.0`
-- **范围声明**：本报告仅记录实际执行并观测到的命令行结果；未对 `C:\Users\15680\Documents\BlazeBrain` 做任何写入，未向真实 `<MEMORY_HOME>` 执行 `stage`，未修改 `~/.gemini/config/`，未执行 `git add` / `git commit`。
+- **范围声明**：已完成沙箱自动化测试（66/66）、Antigravity 真机只读召回、多空间并发隔离、`PreToolUse` `force_ask` 弹窗审批、沙箱真机写入/跨会话读回/拒绝取消不落盘闭环，并在用户明确授权后完成 `BlazeBrain` 正式切换（`02 Areas/Memory/` 冻结只读未删除，未修改 `~/.gemini/config/`）。
 
 ---
 
@@ -11,12 +11,12 @@
 
 | 验收维度 | 沙箱通过 | IDE 已验证 | 未验证及原因 | 待用户授权 |
 | --- | --- | --- | --- | --- |
-| 全量自动测试（Stage 0–3 + 模板/钩子/守卫/迁移） | **通过**：`66 passed in 20.95s` | 未验证 | 仅覆盖 pytest 与本地 `stdio` MCP 客户端端到端测试，未连接真实 Antigravity IDE | 可选：是否授权 `git commit` 保存代码变更 |
-| 隔离与契约（3 空间零越界、严格 3 工具、参数防走私、锁与恢复、画像隔离） | **通过**：对应测试全部 `PASSED` | 未验证 | 需在真实 Antigravity 会话中复核 `MCP Roots` 与工具可见性 | 在沙箱工作区安装 `.agents/plugins/memory-hub/` 开展联调 |
-| 性能微测（154 张合成卡、10 查询词、40 轮） | **已实测（触发复评线）**：`cold_start_ms=184.053`（< 1s）；`query_p50_ms=173.295` / `query_p95_ms=192.655`（**超过 100 ms 复评线**）；`consistent_results=true` | 未验证 | 未在真实 IDE 对话链路测端到端等待（含模型/IPC 开销） | 是否批准按 V1.3 §3.3 顺序先评估**进程内缓存**（暂不自动引入 SQLite） |
-| `BlazeBrain` 只读盘点（`02 Areas/Memory`） | **通过**：`154` 份 Markdown = `20` L0 + `132` L1（`23` 当前有效 / `109` 非当前）+ `2` 索引，0 异常，原库无改动 | 未适用 | 未运行 `stage` 到真实 `<MEMORY_HOME>`，未做空间归属映射确认 | 确认创建独立 `<MEMORY_HOME>`、空间归属映射与备份后执行 `stage` 试运行 |
-| `PreToolUse` 钩子与宿主审批 | **通过（脚本级）**：`mem_write_gate.py` 单测通过，严格输出 protojson `force_ask` | 未验证 | 尚未在真实 Antigravity UI 触发 `PreToolUse` 弹窗与取消回退 UX | 批准在沙箱工作区挂载钩子并完成真机弹窗验收 |
-| 宿主文件工具隔离与退出无常驻 | 未适用 | 未验证 | 需在真实 Antigravity 运行期验证文件工具/终端隔离，并在完全退出 IDE 后检查无残留 `memdock-server` 进程 | 批准开展真机联调与进程排查 |
+| 全量自动测试（Stage 0–3 + 模板/钩子/守卫/迁移） | **通过**：`66 passed` | 已验证（基础链路） | — | 已提交基线 `841d323`（模板防撞车更新待二次提交） |
+| 隔离与契约（多空间零越界、严格 3 工具、参数防走私、锁与恢复、画像隔离） | **通过**：对应测试全部 `PASSED` | **已验证（核心隔离）**：Antigravity 真机同时运行 `memory-hub-blazebrain_blazebrain` 与 `memory-hub-sandbox_sandbox`：`BlazeBrain` 精确召回 14 条活跃 L0（`read_only=true`）；`Sandbox` 跨空间 `mem_read` `BlazeBrain` 卡片返回 `NOT_FOUND` | 无 `--workspace` 纯 `MCP Roots` 自动绑定、多窗口写冲突与画像整理真机会话尚未实测 | 沙箱写闭环与真机画像整理联调 |
+| 性能微测（154 张合成卡、10 查询词、40 轮） | **已实测（触发复评线）**：`cold_start_ms=184.053`（< 1s）；`query_p50_ms=173.295` / `query_p95_ms=192.655`（**超过 100 ms 复评线**）；`consistent_results=true` | 真机体感正常（2 页拉取 14 条 L0 流畅） | 未做长会话反复查询耗时统计 | 是否立项评估单进程内缓存（暂不引入 SQLite） |
+| `BlazeBrain` 副本切换（`MemoryHome\spaces\BlazeBrain`） | **通过**：`154` 份盘点 + `152` 张卡片副本 `stage` 校验通过，原 `02 Areas/Memory/` 冻结只读 | **已验证（只读召回）+ 已授权切换写入**：真机返回 `space_id="BlazeBrain"`、14 条活跃 L0、23 张 `current` L1 隔离；经用户授权已开放受控写入并升级 `BlazeBrain\AGENTS.md` 与 `memory-dream` | 真机刷新 `BlazeBrain` 插件带 `--host-approval-verified` 后的首次生产写入 | 随时可改 `config.toml` `read_only=true` 一键冻结回退 |
+| `PreToolUse` 钩子与宿主审批 | **通过（脚本级）**：`mem_write_gate.py` 单测通过 | **已验证（真机完整闭环）**：Antigravity 实测 `mem_write` 前先展示 diff，再弹出原生审批框并清晰显示预览；批准后成功落盘、自动生成 `private\backups\` 写前快照、跨会话读回生效；拒绝取消后磁盘零新增 | — | `sandbox` 已恢复 `read_only=true`，`MemoryHub-Curation` 整理工作区已就绪（默认 `[profile] read_only=true`） |
+| 宿主文件工具隔离与退出无常驻 | 未适用 | 未验证 | 需在完全退出 Antigravity 后复核无残留 `memdock-server.exe` 进程，并评估宿主侧对 `<MEMORY_HOME>` 的直接文件访问约束 | 沙箱写闭环后随手复核 |
 
 ---
 

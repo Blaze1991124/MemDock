@@ -498,20 +498,21 @@ def test_templates_valid_json_and_toml() -> None:
     for option_name in ("allowed_extra_fields", "guard_command", "guard_timeout_seconds"):
         assert option_name in cfg_raw
 
-    # Workspace plugin checks.
+    # Workspace plugin checks (unique per-space plugin & MCP server name prevent Antigravity global namespace collision).
     ws_dir = TEMPLATES_DIR / "workspace-plugin"
-    assert parsed_json[ws_dir / "plugin.json"] == {"name": "memory-hub"}
-    ws_mcp = parsed_json[ws_dir / "mcp_config.json"]["mcpServers"]["memory-hub"]
-    assert ws_mcp["command"] == "uv"
-    assert "<MEMDOCK_REPO_PATH>" in ws_mcp["args"]
+    assert parsed_json[ws_dir / "plugin.json"] == {"name": "memory-hub-<SPACE_ID>"}
+    ws_mcp = parsed_json[ws_dir / "mcp_config.json"]["mcpServers"]["<SPACE_ID>"]
+    assert "<MEMDOCK_REPO_PATH>" in ws_mcp["command"]
+    assert "memdock-server.exe" in ws_mcp["command"]
     assert "<MEMORY_HOME>" in ws_mcp["args"]
     assert "<WORKSPACE_ROOT>" in ws_mcp["args"]
     assert "--host-approval-verified" not in ws_mcp["args"]
 
     ws_hooks = parsed_json[ws_dir / "hooks.json"]
-    pre_tool = ws_hooks["memory-hub-write-gate"]["PreToolUse"][0]
+    pre_tool = ws_hooks["memory-hub-<SPACE_ID>-write-gate"]["PreToolUse"][0]
     assert pre_tool["matcher"] == "call_mcp_tool|mem_write|.*mem_write"
-    assert pre_tool["hooks"][0]["command"] == "python hooks/mem_write_gate.py"
+    assert "<MEMDOCK_REPO_PATH>" in pre_tool["hooks"][0]["command"]
+    assert "mem_write_gate.py" in pre_tool["hooks"][0]["command"]
     assert pre_tool["hooks"][0]["timeout"] == 5
 
     ws_rules = (ws_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")

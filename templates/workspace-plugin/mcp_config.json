@@ -1,12 +1,8 @@
 {
   "mcpServers": {
-    "memory-hub": {
-      "command": "uv",
+    "<SPACE_ID>": {
+      "command": "<MEMDOCK_REPO_PATH>\\.venv\\Scripts\\memdock-server.exe",
       "args": [
-        "--directory",
-        "<MEMDOCK_REPO_PATH>",
-        "run",
-        "memdock-server",
         "--memory-home",
         "<MEMORY_HOME>",
         "--workspace",
