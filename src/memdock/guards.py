@@ -77,7 +77,7 @@ def run_core_guard(
         )
 
     try:
-        space_cards = scan_space_cards(memory_home, space_id)
+        space_cards = scan_space_cards(memory_home, space_id, space_root=space_root)
     except MemDockError as exc:
         raise MemDockError(
             ErrorCode.GUARD_FAILED,

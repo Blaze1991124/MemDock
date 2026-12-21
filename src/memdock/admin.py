@@ -16,7 +16,12 @@ from typing import Any
 
 from memdock.bind import verify_bindings
 from memdock.cards import MANAGED_DIR_TO_LAYER, load_card
-from memdock.config import canonical_path, load_config
+from memdock.config import (
+    _SPACE_ID_RE,
+    canonical_path,
+    load_config,
+    resolve_memory_home,
+)
 from memdock.errors import ErrorCode, MemDockError
 from memdock.security import assert_within_root
 from memdock.writer import (
@@ -138,6 +143,24 @@ def _validate_restore_rel_path(space_root: Path, rel_path: str) -> Path:
             "rel_path must target a .md file.",
         )
     return assert_within_root(space_root / rel_obj, space_root)
+
+
+def _resolve_admin_space_root(mem_home: Path, space_id: str) -> Path:
+    """Resolve space_root via config.toml when present, else fall back to spaces/<space_id>."""
+    if (mem_home / "config.toml").is_file():
+        cfg = load_config(mem_home)
+        return cfg.resolve_space_root(space_id)
+    if (
+        not isinstance(space_id, str)
+        or not _SPACE_ID_RE.fullmatch(space_id)
+        or space_id.lower() == "private"
+    ):
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Invalid space_id: {space_id!r}.",
+        )
+    spaces_root = mem_home / "spaces"
+    return assert_within_root(spaces_root / space_id, spaces_root)
 
 
 def _save_pre_restore_backup(
@@ -340,10 +363,7 @@ def restore_trash(
             "Trash sidecar is missing a valid rel_path.",
         )
 
-    cfg = load_config(mem_home)
-    cfg.get_space_binding(space_id)
-
-    space_root = mem_home / "spaces" / space_id
+    space_root = _resolve_admin_space_root(mem_home, space_id)
     target_path = _validate_restore_rel_path(space_root, rel_path)
     lock_path = mem_home / "private" / "locks" / f"space_{space_id}.lock"
 
@@ -449,10 +469,7 @@ def restore_backup(
     backups_dir = mem_home / "private" / "backups"
     backup_path = _validate_single_md_filename(backup_filename, backups_dir, "backup")
 
-    cfg = load_config(mem_home)
-    cfg.get_space_binding(space_id)
-
-    space_root = mem_home / "spaces" / space_id
+    space_root = _resolve_admin_space_root(mem_home, space_id)
     target_path = _validate_restore_rel_path(space_root, rel_path)
     lock_path = mem_home / "private" / "locks" / f"space_{space_id}.lock"
 
@@ -544,16 +561,16 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_doc = sub.add_parser("doctor", help="Check config, freeze state, locks, counts, and alignment.")
-    p_doc.add_argument("--memory-home", required=True, type=Path)
+    p_doc.add_argument("--memory-home", default=None, type=Path)
     p_doc.add_argument("--json", action="store_true")
 
     p_trash = sub.add_parser("trash", help="Inspect or restore soft-deleted cards in private/trash/.")
     trash_sub = p_trash.add_subparsers(dest="trash_command", required=True)
     p_t_list = trash_sub.add_parser("list", help="List soft-deleted cards newest-first.")
-    p_t_list.add_argument("--memory-home", required=True, type=Path)
+    p_t_list.add_argument("--memory-home", default=None, type=Path)
     p_t_list.add_argument("--json", action="store_true")
     p_t_res = trash_sub.add_parser("restore", help="Restore a soft-deleted card by filename.")
-    p_t_res.add_argument("--memory-home", required=True, type=Path)
+    p_t_res.add_argument("--memory-home", default=None, type=Path)
     p_t_res.add_argument("--file", required=True, help="Single-segment .md filename in private/trash/.")
     p_t_res.add_argument("--force", action="store_true", help="Overwrite existing target after backup.")
     p_t_res.add_argument("--json", action="store_true")
@@ -561,10 +578,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_bkp = sub.add_parser("backups", help="Inspect or restore pre-write backups in private/backups/.")
     bkp_sub = p_bkp.add_subparsers(dest="backups_command", required=True)
     p_b_list = bkp_sub.add_parser("list", help="List .md backup files newest-first.")
-    p_b_list.add_argument("--memory-home", required=True, type=Path)
+    p_b_list.add_argument("--memory-home", default=None, type=Path)
     p_b_list.add_argument("--json", action="store_true")
     p_b_res = bkp_sub.add_parser("restore", help="Restore a backup file to a target space/path.")
-    p_b_res.add_argument("--memory-home", required=True, type=Path)
+    p_b_res.add_argument("--memory-home", default=None, type=Path)
     p_b_res.add_argument("--file", required=True, help="Single-segment .md filename in private/backups/.")
     p_b_res.add_argument("--space-id", required=True)
     p_b_res.add_argument("--rel-path", required=True)
@@ -572,12 +589,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_b_res.add_argument("--json", action="store_true")
 
     p_unlock = sub.add_parser("unlock", help="Remove stale dead-PID lockfiles in private/locks/.")
-    p_unlock.add_argument("--memory-home", required=True, type=Path)
+    p_unlock.add_argument("--memory-home", default=None, type=Path)
     p_unlock.add_argument("--force", action="store_true", help="Remove all lockfiles including live PIDs.")
     p_unlock.add_argument("--json", action="store_true")
 
     p_unfreeze = sub.add_parser("unfreeze", help="Remove private/locks/FROZEN sentinel.")
-    p_unfreeze.add_argument("--memory-home", required=True, type=Path)
+    p_unfreeze.add_argument("--memory-home", default=None, type=Path)
     p_unfreeze.add_argument("--json", action="store_true")
 
     return parser
@@ -586,9 +603,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    memory_home = resolve_memory_home(args.memory_home)
     try:
         if args.command == "doctor":
-            res = doctor(args.memory_home)
+            res = doctor(memory_home)
             if args.json:
                 _emit_json(res)
             else:
@@ -602,7 +620,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "trash":
             if args.trash_command == "list":
-                items = list_trash(args.memory_home)
+                items = list_trash(memory_home)
                 if args.json:
                     _emit_json(items)
                 else:
@@ -613,7 +631,7 @@ def main(argv: list[str] | None = None) -> int:
                             f"id={item['card_id']} rel={item['rel_path']} meta={item['has_meta']}"
                         )
                 return 0
-            res = restore_trash(args.memory_home, args.file, force=bool(args.force))
+            res = restore_trash(memory_home, args.file, force=bool(args.force))
             _log("INFO", f"Restored trash '{res['trash_file']}' -> {res['space_id']}:{res['rel_path']}.")
             if args.json:
                 _emit_json(res)
@@ -623,7 +641,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "backups":
             if args.backups_command == "list":
-                items = list_backups(args.memory_home)
+                items = list_backups(memory_home)
                 if args.json:
                     _emit_json(items)
                 else:
@@ -632,7 +650,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  - {item['filename']} size={item['size_bytes']} mtime={item['mtime']}")
                 return 0
             res = restore_backup(
-                args.memory_home,
+                memory_home,
                 args.file,
                 args.space_id,
                 args.rel_path,
@@ -646,7 +664,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "unlock":
-            res = unlock_stale(args.memory_home, force=bool(args.force))
+            res = unlock_stale(memory_home, force=bool(args.force))
             _log("INFO", f"Unlock removed={len(res['removed'])} skipped_live={len(res['skipped_live'])}.")
             if args.json:
                 _emit_json(res)
@@ -654,7 +672,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"UNLOCK: removed={res['removed']} skipped_live={res['skipped_live']}")
             return 0
 
-        res = unfreeze(args.memory_home)
+        res = unfreeze(memory_home)
         _log("INFO", f"Unfreeze was_frozen={res['was_frozen']}.")
         if args.json:
             _emit_json(res)

@@ -1,144 +1,189 @@
-# MemDock 操作手册（Memory Hub V1.3）
+# MemDock 操作手册（V1.5 开源通用版）
 
-本手册面向本机 Windows + Antigravity 环境，说明 `MemDock` 的验证命令、三方目录隔离配置、工作区插件接入、查询过滤与外部守卫契约、离线运维恢复命令（`memdock-admin`），以及 `BlazeBrain` 阶段 4 试运行与回退步骤。
+本手册说明 `MemDock` V1.5 的统一 CLI（`memdock`）、双存储模式（`external` / `in_repo`）、私密判断防外泄护栏（`visibility`）、内置空间预设包（Space Presets）、多客户端接入适配器（`antigravity`、`codex`、`claude-desktop`、`claude-code`、`cursor`、`generic`）、Markdown / Obsidian 笔记导入，以及离线运维恢复命令（`doctor` / `trash` / `backups` / `unlock` / `unfreeze`）。
 
-> **安全边界**：在完成 IDE 联调与备份确认前，保持 `config.toml` 默认只读（`read_only = true`）。不要修改 `C:\Users\15680\Documents\BlazeBrain\02 Areas\Memory\` 冻结原件，不要将 `memory-hub` 放入全局 `mcp_config.json`。
+> **核心安全边界**：
+> 1. 所有运行期状态（`private/locks/`、`private/backups/`、`private/trash/`）与跨项目顶层画像（`user/profile.md`）始终存放在外部 `<MEMORY_HOME>`（默认 `~/.memdock`），绝不写入项目 Git 仓。
+> 2. 离线运维命令（`doctor` / `trash` / `backups` / `unlock` / `unfreeze`）绝不作为 MCP 工具暴露给 Agent。
+> 3. 默认卡片可见性为 `visibility: private`，未经用户明确批准，严禁将个人私有记忆与独有判断写入团队共享文档、代码注释、Git Commit 或对外交付物。
 
 ---
 
-## 1. 环境与实测命令
+## 1. 环境安装与统一 CLI 入口
 
-仓库依赖 Python 3.11+ 与 `uv` 管理（依赖定义见 [pyproject.toml](file:///C:/Users/15680/Documents/MemDock/pyproject.toml)）。所有命令行均在仓库根目录 `C:\Users\15680\Documents\MemDock` 执行：
+仓库依赖 Python 3.11+ 与 `uv` 管理（依赖定义见 `pyproject.toml`）。在仓库根目录执行：
 
-```powershell
-# 1) 同步虚拟环境与可编辑安装（注册 memdock-server / memdock-migrate / memdock-bench / memdock-bind / memdock-admin）
-uv sync
+```bash
+# 1) 同步虚拟环境与可编辑安装（注册 memdock 及全部兼容旧入口 memdock-*）
+uv sync --dev
 
-# 2) 运行全量单元与端到端 stdio 测试
+# 2) 运行全量单元与端到端测试（Windows 如有旧服务占用可执行 --no-sync）
 uv run --no-sync pytest -v
 
 # 3) 运行合成沙箱性能微测（154 张合成卡、10 个中文查询词、40 轮重复）
-uv run --no-sync python -m memdock.benchmark --card-count 154 --repeats 40 --json
-# （执行 uv sync 后也可直接使用：uv run memdock-bench --card-count 154 --repeats 40 --json）
-
-# 4) 对旧库执行严格只读盘点（不改源目录、不输出卡片正文）
-uv run --no-sync python -m memdock.migrate inspect --source "C:\Users\15680\Documents\BlazeBrain\02 Areas\Memory" --json
-
-# 5) 演练迁移（dry-run 不建目录、不写文件）
-uv run --no-sync python -m memdock.migrate stage --source "<LEGACY_MEMORY_DIR>" --target "<MEMORY_HOME>\spaces\work" --space-id work --dry-run --json
-
-# 6) 手工启动 MCP stdio 服务（正常项目会话；建议设置 PYTHONUTF8=1）
-$env:PYTHONUTF8 = "1"
-uv run --no-sync python -m memdock.server --memory-home "<MEMORY_HOME>" --workspace "<WORKSPACE_ROOT>"
-
-# 7) 手工启动 MCP stdio 服务（显式画像整理会话）
-$env:PYTHONUTF8 = "1"
-uv run --no-sync python -m memdock.server --memory-home "<MEMORY_HOME>" --mode profile_curation --allowed-spaces "work,family"
+uv run memdock bench --card-count 154 --repeats 40 --json
 ```
 
-> **Windows 编码与入口说明**：`memdock-bind` 生成的 `mcp_config.json` 默认使用 `<REPO>\.venv\Scripts\python.exe -m memdock.server` 并注入 `"env": {"PYTHONUTF8": "1"}`，避免 Windows 默认代码页导致的 UTF-8 解码异常及未重新 `uv sync` 时的脚本垫片缺失问题。`uv sync` 会将 `memdock-server`、`memdock-migrate`、`memdock-bench`、`memdock-bind`、`memdock-admin` 全部注册到 `.venv\Scripts\`。
+### 1.1 数据根目录（`MEMORY_HOME`）解析优先级
 
-可选参数说明（以 `uv run --no-sync python -m memdock.server --help` 为准）：
-- `--memory-home`：独立记忆库根目录（也可通过环境变量 `MEMDOCK_HOME` / `MEMORY_HOME` 传入）。
-- `--workspace`：显式绑定工作区根（也可通过 `MEMDOCK_WORKSPACE` 传入）；未传时回退至 MCP `Roots`。
-- `--host-approval-verified`：仅在宿主已完成写审批链路实测后显式开启；缺失时所有 `mem_write` 拒绝落盘（`APPROVAL_UNVERIFIED`）。
-- `--write-policy`（`ask_all` / `ask_delete_only` / `auto`）：由受信任宿主启动配置显式传入；传入后与 `--host-approval-verified` 一样满足写策略闸门。
-- `--short-card-chars`（默认 `4000`）/ `--full-budget-chars`（默认 `12000`）：控制 `mem_read` 自动大纲与预算保护阈值。
+```text
+--memory-home  >  MEMDOCK_HOME  >  MEMORY_HOME  >  ~/.memdock
+```
 
----
+### 1.2 统一 `memdock` 子命令总览
 
-## 2. 三方目录分离、配置与外部守卫契约
+所有 V1.3 独立脚本（`memdock-server`、`memdock-bind`、`memdock-admin`、`memdock-migrate`、`memdock-bench`）保持 100% 向后兼容；V1.5 新增统一入口 `memdock`：
 
-三方目录必须物理分离，互不嵌套：
-
-1. **代码仓库**：`C:\Users\15680\Documents\MemDock`（仅代码、测试、模板与文档，不存放个人记忆）。
-2. **独立记忆库 `<MEMORY_HOME>`**：建议位于仓库与业务工作区之外，例如 `<USER_DATA>\MemDockHome\`。
-   - `<MEMORY_HOME>\config.toml`：唯一授权配置。
-   - `<MEMORY_HOME>\spaces\<space_id>\`：各空间受管卡片目录（仅扫描直系子目录 `L0_Active/`、`L0_Closed/`、`L0/`、`L1/`、`L2/`；忽略 `MEMORY_INDEX.md`、`L1_CATALOG.md`、隐藏文件及 `private/`）。
-   - `<MEMORY_HOME>\user\profile.md`：顶层用户画像（仅 `profile_curation` 会话可增量修改）。
-   - `<MEMORY_HOME>\private\locks\` / `<MEMORY_HOME>\private\trash\` / `<MEMORY_HOME>\private\backups\`（及 `private\backups\config\`）：服务内部锁、可恢复回收站与写前/配置备份（不向 Agent 暴露路径）。
-3. **业务工作区 `<WORKSPACE_ROOT>`**：各项目目录（如工作、家庭、投资），通过 `[[bindings]]` 精确一对一映射到 `space_id`。
-
-复制模板 [config.example.toml](file:///C:/Users/15680/Documents/MemDock/templates/config.example.toml) 至 `<MEMORY_HOME>\config.toml` 并替换占位符（或直接使用第 3 节 `memdock-bind` 维护）：
-
-- **双闸只读保护**：
-  - 顶层 `read_only = true` 与目标 `[profile].read_only = true` 或 `[[bindings]].read_only = true` 默认均开启。
-  - **只有当顶层与目标两道闸同时为 `false`，且服务启动时满足写审批校验（`--host-approval-verified` 或显式 `--write-policy`），写入才会放行。**
-  - 若同一 `space_id` 绑定多个工作区，其 `read_only`、`allowed_extra_fields`、`guard_command`、`guard_timeout_seconds` 必须完全一致，否则以 `SPACE_UNBOUND` 拒绝加载。
-- **`allowed_extra_fields`**：按空间声明额外允许 `mem_write` 修改的 frontmatter 字段白名单（例如 `["project", "scope_id", "owner", "review_due", "fact_status", "evidence_status", "authority"]`）；系统保护字段（如 `id`、`space_id`、`layer`、`version`、`path`、`updated`、`approved`、`scope`）始终禁止改写。
-- **`guard_command` / `guard_timeout_seconds`（外部守卫契约）**：
-  - 可选 fail-closed 外部守卫命令（默认超时 `10` 秒）。服务端以如下参数调用：
-    `--space-id <id> --space-root <path> --card <path> --action <create|update|delete>`
-  - 一旦配置，守卫缺失、返回非 `0`、输出非法 UTF-8 或超时，均拒绝落盘（`GUARD_FAILED`）并触发自动回滚。
-  - **删除动作契约（必读）**：执行 `delete` 时，服务端会先将卡片移至 `private/trash/`，再把 `--card` 指向回收站中的临时文件调用守卫；因此自定义守卫必须在开头显式放行删除动作：`if action == "delete": return 0`（参考内置模板 [work_l0_guard.py](file:///C:/Users/15680/Documents/MemDock/templates/guards/work_l0_guard.py)）。若守卫对 `delete` 返回非 `0`，服务端会自动将卡片从回收站还原。
+| 子命令 | 用途 |
+| --- | --- |
+| `memdock init` | 60 秒开箱初始化工作区绑定（默认 `--client generic --storage external --preset general --read-only false --write-policy ask_delete_only`） |
+| `memdock bind` | 兼容 V1.3 保守默认的工作区绑定（默认 `--client antigravity --read-only true`） |
+| `memdock curate` | 生成专用 `profile_curation` 画像整理工作区配置（不改 `config.toml`） |
+| `memdock verify` | 校验所有已绑定工作区的配置与客户端对齐状态 |
+| `memdock doctor` | 离线健康诊断（`config.toml`、读写闸、`FROZEN`、锁文件、回收站/备份计数与客户端对齐） |
+| `memdock trash list\|restore` | 查看与恢复 `private/trash/` 中软删除的卡片 |
+| `memdock backups list\|restore` | 查看与恢复 `private/backups/` 中的写前快照 |
+| `memdock unlock` / `memdock unfreeze` | 清理死亡 PID 残留锁 / 人工核验后解除 `FROZEN` 冻结哨兵 |
+| `memdock import` | 从 `markdown`、`obsidian` 或 `legacy` 目录导入卡片（源目录严格只读） |
+| `memdock serve` | 启动 MCP stdio 服务（自动兼容 `PYTHONUTF8=1`） |
+| `memdock bench` | 运行合成沙箱扫盘与检索性能基准 |
 
 ---
 
-## 3. 本机 Antigravity 接入方式（`memdock-bind`）
+## 2. 双存储模式与配置契约
 
-> **为何不放全局 `~/.gemini/config/mcp_config.json`？**
-> 1. 全局配置会让所有无关仓库、临时目录甚至敏感工作区自动拉起记忆服务，扩大暴露面；
-> 2. 不同项目需要绑定不同 `--workspace`（或依赖不同工作区 `Roots`），全局单例无法保证“未绑定工作区拒绝访问”的最小权限边界；
-> 3. 画像整理需要独立的 `--mode profile_curation --allowed-spaces ...` 授权会话，不应与普通项目会话混用。
+`config.toml` 完全向后兼容 V1.3（缺失 `storage_mode` 默认 `"external"`，缺失 `preset` 默认 `"general"`，缺失 `client` 默认 `"antigravity"`）：
 
-> **重要（Antigravity 真机实测防撞车规则）**：Antigravity 的插件名与 MCP 服务名共用全局命名空间。**每个接入工作区必须使用全局唯一的插件目录名、插件 `name`、MCP 服务键名和钩子名**（例如 `memory-hub-blazebrain` / `blazebrain`、`memory-hub-family` / `family`），切勿在多个工作区复用同一个 `memory-hub` 名称。
+```toml
+read_only = false
 
-### 3.1 绑定普通项目工作区：`memdock-bind bind`
+[profile]
+read_only = true
 
-```powershell
-# 绑定新工作区（自动维护 config.toml + 备份原配置 + 建空间目录 + 生成唯一插件与 PreToolUse 守卫）
-uv run --no-sync python -m memdock.bind bind `
-  --memory-home "C:\Users\15680\Documents\MemoryHome" `
-  --workspace "<WORKSPACE_ROOT>" `
-  --space-id "<SPACE_ID>" `
-  --read-only true `
-  --write-policy ask_delete_only `
-  --allowed-extra-fields "project,scope_id,owner" `
-  --guard-timeout-seconds 10 `
+# 模式 1：external（默认）— 团队协作 Git 仓，零污染
+[[bindings]]
+workspace = "/path/to/team-repo"
+space_id = "team-work"
+read_only = false
+storage_mode = "external"
+preset = "work-projects"
+client = "antigravity"
+allowed_extra_fields = ["project", "scope_type", "scope_id", "project_id", "owner", "review_due", "fact_status", "evidence_status", "authority", "closed_at", "closure_evidence", "support_trigger", "superseded_by"]
+
+# 模式 2：in_repo（可选）— 个人私有项目，卡片随项目同步
+[[bindings]]
+workspace = "/path/to/my-private-project"
+space_id = "my-project"
+read_only = false
+storage_mode = "in_repo"
+memory_subdir = ".memdock"
+preset = "general"
+client = "codex"
+```
+
+### 2.1 双模式目录布局与安全不变量
+
+- **`external`（默认）**：卡片位于 `<MEMORY_HOME>/spaces/<space_id>/{L0,L1,L2}/`。在 Git 仓库中自动以幂等区块 `# >>> memdock managed >>>` 写入 `<gitdir>/info/exclude`（兼容标准 `.git/` 与 Git worktree 的 `.git` 指针文件），**绝不修改**团队共享 `.gitignore`。
+- **`in_repo`（可选）**：卡片位于 `<workspace>/<memory_subdir>/`（默认 `.memdock`），随个人私有项目一起同步；强校验禁止指向工作区根目录自身（`.`）、禁止路径逃逸（`..` 或符号链接逃逸）、禁止位于 `.git/` 内、禁止与其它空间的 `space_root` 重叠或互为父子目录、禁止与 `memory_home/private` 或 `memory_home/user` 重叠。`.git/info/exclude` 仅忽略本机客户端配置文件，**绝不**忽略 `memory_subdir`。
+- **共享空间规则**：多个工作区绑定同一 `external` `space_id` 时，要求 `storage_mode`、`space_root`、`preset`、`read_only`、`allowed_extra_fields`、`guard_command` 全部一致；`client` 允许不同（例如同一空间分别用 `antigravity` 与 `codex` 接入）。`in_repo` 空间禁止被不同工作区共享。
+
+### 2.2 双闸只读保护与外部守卫契约
+
+- 顶层 `read_only` 与目标 `[[bindings]].read_only`（或 `[profile].read_only`）同时为 `false`，且服务启动时满足写审批策略（`--write-policy` 或 `--host-approval-verified`）时，写入才会放行。
+- 若配置可选外部守卫 `guard_command`（默认超时 10 秒），服务端调用 `--space-id <id> --space-root <path> --card <path> --action <create|update|delete>`。`delete` 动作会先将卡片移至 `private/trash/` 再调用守卫，因此自定义守卫应在开头显式放行 `if action == "delete": return 0`。
+
+---
+
+## 3. 私密判断防外泄护栏（`visibility`）
+
+- 卡片支持受管字段 `visibility`，有效值为 `"private"`（默认）或 `"shareable"`（非法值拒绝返回 `INVALID_ARGUMENT`）。
+- `mem_read` 返回体包含 `"visibility"` 字段，并在 `DATA_BOUNDARY_NOTICE` 中明确声明：当 `visibility` 为 `private` 时属于个人私有记忆与独有判断，仅供当前用户决策参考，未经用户明确点名批准，严禁写入团队共享文档、代码注释、Git Commit Message 或对外交付物。
+- `mem_index` 维持既有 8 键 `IndexEntry` 契约不变；`profile_hint` 策展不受 `visibility` 阻断，确保与 V1.3 存量卡片 100% 兼容。
+
+---
+
+## 4. 内置空间预设包（Space Presets）
+
+预设在 `memdock init` / `memdock bind` 写 `config.toml` 时展开为显式 `allowed_extra_fields`（如命令行显式传入 `--allowed-extra-fields` 则覆盖预设），`load_config` 保持零隐式魔法：
+
+| 预设名 | 展开的 `allowed_extra_fields` | 适用场景与守卫说明 |
+| --- | --- | --- |
+| `general`（默认） | 无 | 通用轻量化个人知识库 |
+| `work-projects` | `project`, `scope_type`, `scope_id`, `project_id`, `owner`, `review_due`, `fact_status`, `evidence_status`, `authority`, `closed_at`, `closure_evidence`, `support_trigger`, `superseded_by` | 结构化工作项目记忆；默认不启用中文 L0 守卫，如需启用请显式加 `--with-l0-guard` |
+| `personal-life` | `category`, `person`, `event_date` | 高隐私个人计划、重要联系人与生活节点 |
+| `investing` | `ticker`, `thesis_status`, `horizon`, `risk_level` | 投研与投资逻辑跟踪，强调严格 `business_fact_as_of` 与防外泄 |
+
+---
+
+## 5. 多客户端接入适配器（`--client`）
+
+所有客户端统一以跨平台方式调用 `<python> -m memdock.server` 并注入 `PYTHONUTF8=1`：
+
+| `--client` | 生成文件 / 输出 | `.git/info/exclude` | `verify` / `doctor` 校验范围 |
+| --- | --- | --- | --- |
+| `antigravity` | `<ws>/.agents/plugins/memory-hub-<slug>/`（含自包含复制的 `hooks/mem_write_gate.py`、`plugin.json`、`mcp_config.json`、`hooks.json`、`rules/AGENTS.md`） | 排除插件目录 | 校验全部插件文件、唯一服务名与钩子对齐参数 |
+| `codex` | 幂等合并 `<ws>/.codex/config.toml` 的 `[mcp_servers.<server_name>]`（保留其它既有服务），并生成 `<ws>/.codex/memdock-rules.md` | 排除 `.codex/config.toml` 与 `.codex/memdock-rules.md` | `tomllib` 解析校验 `[mcp_servers.<server_name>]` 与参数一致性 |
+| `claude-code` | 幂等合并 `<ws>/.mcp.json`，生成 `<ws>/.memdock-rules.md` | 排除 `.mcp.json` 与 `.memdock-rules.md` | 校验 `.mcp.json` 服务名与参数一致性 |
+| `cursor` | 幂等合并 `<ws>/.cursor/mcp.json`，生成 `<ws>/.cursor/rules/memdock.mdc` | 排除 `.cursor/mcp.json` 与 `.cursor/rules/memdock.mdc` | 校验 `.cursor/mcp.json` 服务名与参数一致性 |
+| `claude-desktop` | 输出标准 `mcpServers` JSON 片段（可加 `--output` 写文件，绝不覆盖全局配置） | 无需工作区落盘 | 校验 `config.toml`、`space_root` 与全局唯一服务名 |
+| `generic`（`init` 默认） | 输出标准 MCP `stdio` JSON 片段与通用规则（零项目目录落盘） | 无需工作区落盘 | 校验 `config.toml`、`space_root` 与全局唯一服务名 |
+
+### 5.1 常用初始化命令示例
+
+```bash
+# Antigravity（团队仓 external 模式 + work-projects 预设）
+uv run memdock init \
+  --workspace /path/to/team-repo \
+  --space-id team-work \
+  --client antigravity \
+  --preset work-projects
+
+# ChatGPT Codex CLI（个人私有仓 in-repo 模式）
+uv run memdock init \
+  --workspace /path/to/my-project \
+  --space-id my-project \
+  --storage in-repo \
+  --memory-subdir .memdock \
+  --client codex \
+  --preset general
+
+# 专用画像整理工作区（独立空目录，始终强制审批弹窗）
+uv run memdock curate \
+  --workspace /path/to/curation-workspace \
+  --allowed-spaces "team-work,my-project" \
+  --read-only true \
+  --write-policy ask_all \
   --json
 ```
 
-常用可选参数：
-- `--memdock-repo <dir>`：MemDock 仓库路径（默认自动推断当前包所在仓库）。
-- `--guard-command <tok>`：可选外部守卫命令（支持重复传入或逗号分隔，例如 `--guard-command python --guard-command C:\path\work_l0_guard.py`）。
-- `--allow-update`：允许更新已存在的绑定（未传入且已绑定时拒绝覆盖，更新前自动备份至 `private\backups\config\`）。
-- `--read-only false`：若顶层 `config.toml` 原为 `read_only = true`，会打 `[WARN]` 并同步翻转为 `false`。
-
-- **运行期空间硬校验**：`PreToolUse` 钩子覆盖 `call_mcp_tool`、`mem_index`、`mem_read`、`mem_write`，每次调用自动核对宿主 `workspacePaths` 与 `--expected-space` / `--expected-server`，任何跨空间错配直接 `deny` 拒绝。
-- **分级写确认策略（`--write-policy`）**：
-  - `ask_delete_only`（推荐默认）：`create` / `update` 免系统确认弹窗（由写前备份 `private\backups\`、乐观锁和外部守卫兜底），仅 `delete` 强制弹出 `force_ask` 确认框；
-  - `ask_all`：所有写入均强制弹窗；
-  - `auto`：增删改均免弹窗（**画像整理会话除外，始终强制弹窗**）。
-
-### 3.2 绑定专用画像整理工作区：`memdock-bind curate`
-
-新建一个独立空目录（例如 `MemoryHub-Curation\`），使用 `curate` 生成专用整理插件（**不修改 `config.toml`**）：
-
-```powershell
-uv run --no-sync python -m memdock.bind curate `
-  --memory-home "C:\Users\15680\Documents\MemoryHome" `
-  --workspace "<CURATION_WORKSPACE_ROOT>" `
-  --allowed-spaces "work,family" `
-  --read-only true `
-  --write-policy ask_all `
-  --json
-```
-
-- 整理会话中 `mem_index` / `mem_read` 仅返回授权空间的候选 `profile_hint` 短句与不透明来源版本凭据，不暴露跨项目正文与路径；`mem_write` 仅允许增量更新 `user/profile.md`。无论何种 `--write-policy`，画像整理钩子始终强制 `force_ask` 弹窗。会话关闭后授权立即失效。
-
-### 3.3 全量对齐巡检：`memdock-bind verify`
-
-```powershell
-uv run --no-sync python -m memdock.bind verify --memory-home "C:\Users\15680\Documents\MemoryHome" --json
-```
-
-检查所有 `[[bindings]]` 的工作区目录存在性、插件/服务名唯一性、`mcp_config.json` 中 `--workspace`/`--memory-home`/`--write-policy` 参数一致性、`hooks.json` 的 `matcher` 覆盖度与对齐参数、Python 与钩子脚本存在性及 `rules\AGENTS.md`。返回退出码：`0` 对齐（`aligned: true`），`2` 存在漂移（`aligned: false`）。
+> **非 Antigravity 宿主审批说明**：Codex CLI、Claude Code、Cursor、Claude Desktop 由宿主原生 MCP 工具确认机制 + MemDock 服务端的 `private/backups/` 写前快照、`private/trash/` 可恢复回收站与 `base_version` 乐观锁共同兜底。
 
 ---
 
-## 4. `mem_index` 查询语法与前缀过滤
+## 6. Markdown / Obsidian 笔记导入与 `mem_index` 检索
 
-`mem_index(query=..., layer=..., limit=..., cursor=...)` 支持空格分隔的关键词检索及以下结构化前缀过滤器（大小写不敏感，子串匹配，支持与自由文本关键词 `AND` 组合）：
+### 6.1 导入已有笔记（`memdock import`）
+
+支持导入到已执行 `memdock init` 的现有空间（加 `FileLock`，严格只读源目录，跳过 `.obsidian/` 与 `.git/`，自动对同名跨子目录文件去重，冲突 frontmatter 无损备份到 `imported_id` / `imported_layer` / `imported_validity`，写入后校验零重复 ID，异常自动原子回滚）：
+
+```bash
+# 预览导入（不写任何文件）
+uv run memdock import --from obsidian \
+  --source /path/to/obsidian-vault \
+  --space-id my-project \
+  --target-layer L1 \
+  --dry-run \
+  --json
+
+# 正式导入（也支持 --from markdown 与 --from legacy）
+uv run memdock import --from obsidian \
+  --source /path/to/obsidian-vault \
+  --space-id my-project \
+  --target-layer L1 \
+  --json
+```
+
+### 6.2 `mem_index` 前缀过滤语法
 
 | 前缀 | 匹配字段 | 示例 |
 | --- | --- | --- |
@@ -146,71 +191,39 @@ uv run --no-sync python -m memdock.bind verify --memory-home "C:\Users\15680\Doc
 | `scope:<值>` | frontmatter 中的 `scope_id` 或 `scope_type` | `scope:team_core` |
 | `tag:<值>` | frontmatter 中的 `tags` 列表 | `tag:预算` |
 
-行为说明：
-- `query` 与 `layer` 均为空时：仅返回活跃 `L0` 卡片；首页（`offset=0`）同时附带 `profile_entry`（若存在）。
-- 仅传入前缀过滤（无自由文本词）且未指定 `layer` 时：在所有活跃层（`L0`/`L1`/`L2`）中筛选匹配卡片。
-- 同时传入自由文本词与前缀过滤时：先按前缀过滤，再要求所有自由文本词均命中标题、标签/元数据或正文，按相关性得分与 `updated` 排序。
-
 ---
 
-## 5. 离线运维与恢复工具：`memdock-admin`
+## 7. 离线运维与应急恢复
 
-> **安全边界**：`memdock-admin` 是**严格离线的人工运维 CLI**，绝不会作为 MCP 工具暴露给 Agent。
+所有命令支持 `--memory-home <dir>`（缺省按优先级解析）与 `--json`：
 
-所有子命令支持 `--json`（UTF-8 输出，日志走 `stderr`）：
+```bash
+# 1) 全量健康诊断（0 = healthy，2 = unhealthy）
+uv run memdock doctor --json
 
-```powershell
-# 1) 健康诊断（config.toml 有效性、读写闸状态、FROZEN 哨兵、锁文件 PID 存活状态、回收站/备份计数与插件对齐）
-#    退出码：0 = healthy，2 = unhealthy
-uv run --no-sync python -m memdock.admin doctor --memory-home "<MEMORY_HOME>" --json
+# 2) 全量工作区与客户端配置对齐巡检
+uv run memdock verify --json
 
-# 2) 查看可恢复回收站（private/trash/*.md，按删除时间倒序，读取 .meta.json 边车元数据）
-uv run --no-sync python -m memdock.admin trash list --memory-home "<MEMORY_HOME>" --json
+# 3) 查看与恢复回收站（自动按 config.toml 还原到 external 或 in_repo 原始路径）
+uv run memdock trash list --json
+uv run memdock trash restore --file "<TRASH_MD_NAME>" --json
 
-# 3) 从回收站按原始路径恢复卡片（必须存在 .meta.json 边车；目标已存在时须显式加 --force，覆盖前自动备份）
-uv run --no-sync python -m memdock.admin trash restore --memory-home "<MEMORY_HOME>" --file "<TRASH_MD_NAME>" --json
-# 覆盖既有文件时追加：--force
-
-# 4) 查看写前备份列表（private/backups/ 及 private/backups/config/ 下的 .md，按 mtime 倒序）
-uv run --no-sync python -m memdock.admin backups list --memory-home "<MEMORY_HOME>" --json
-
-# 5) 将单份备份恢复到受管目录路径（仅接受单段 .md 文件名；目标已存在时须加 --force，覆盖前另存新备份；load_card 校验失败自动回滚）
-uv run --no-sync python -m memdock.admin backups restore `
-  --memory-home "<MEMORY_HOME>" `
-  --file "<BACKUP_MD_NAME>" `
-  --space-id "<SPACE_ID>" `
-  --rel-path "L0/<CARD_ID>.md" `
-  --force `
+# 4) 查看与恢复写前备份（覆盖既有文件须显式加 --force）
+uv run memdock backups list --json
+uv run memdock backups restore \
+  --file "<BACKUP_MD_NAME>" \
+  --space-id "<SPACE_ID>" \
+  --rel-path "L1/<CARD_ID>.md" \
+  --force \
   --json
 
-# 6) 清理已确认死亡 PID 的陈旧锁文件（保留活进程及无法判定 PID 的锁；加 --force 强制清空全部 *.lock）
-uv run --no-sync python -m memdock.admin unlock --memory-home "<MEMORY_HOME>" --json
-
-# 7) 在人工确认磁盘数据一致后解除冻结哨兵（移除 private/locks/FROZEN）
-uv run --no-sync python -m memdock.admin unfreeze --memory-home "<MEMORY_HOME>" --json
+# 5) 清理死亡 PID 残留锁 / 人工核验磁盘一致性后解除 FROZEN 哨兵
+uv run memdock unlock --json
+uv run memdock unfreeze --json
 ```
 
-> 执行 `uv sync` 后，可将上述命令前缀简写为 `uv run memdock-admin`。
+### 应急止写与回退
 
----
-
-## 6. IDE 联调复核项与残留进程检查
-
-在变更写权限、升级插件或调整宿主配置后，建议在 Antigravity 中复核：
-
-1. **三工具可见性与对齐**：确认每个已绑定工作区仅暴露其专属服务下的 `mem_index`、`mem_read`、`mem_write` 三个工具，且 `memdock-bind verify` 输出 `aligned: true`。
-2. **纯 `MCP Roots` 与多窗口冲突**（如后续去掉显式 `--workspace`）：确认未绑定目录与多根歧义返回 `SPACE_UNBOUND`；双窗口携旧 `base_version` 更新返回 `VERSION_CONFLICT`。
-3. **关闭 IDE 无常驻进程确认**：完全退出 Antigravity 后执行：
-   ```powershell
-   Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "memdock[.-]server" } | Select-Object ProcessId, CommandLine
-   ```
-
----
-
-## 7. `BlazeBrain` 阶段 4 切换、应急止写与回退步骤
-
-1. **目录边界**：`C:\Users\15680\Documents\BlazeBrain\02 Areas\Memory\` 全程**冻结为只读原件**，绝不做双向同步或原位改写；`人脉关系` 与 `04 Archives归档/` **保留在原地**。
-2. **紧急止写**：立即将 `<MEMORY_HOME>\config.toml` 顶层 `read_only` 改回 `true`（或移除工作区 `.agents\plugins\memory-hub-blazebrain\`）。
-3. **单条误改/误删恢复**：使用第 5 节 `memdock-admin trash list/restore` 或 `memdock-admin backups list/restore` 离线恢复并核对。
-4. **冻结核查与解冻**：若发生回滚失败触发 `FROZEN`，先运行 `memdock-admin doctor` 查看 `frozen_reason` 与锁状态，核对目标卡片与 `private\backups\` 快照无误后再执行 `memdock-admin unfreeze`（及必要的 `memdock-admin unlock`）。
-5. **整体回退**：断开插件挂载，保留原只读备份 `02 Areas/Memory/` 与 `<MEMORY_HOME>` 副本快照供人工审计，不覆盖原库。
+1. **一键止写**：将 `<MEMORY_HOME>/config.toml` 顶层 `read_only` 改回 `true`。
+2. **单条误改/误删恢复**：使用 `memdock trash restore` 或 `memdock backups restore` 离线恢复。
+3. **冻结核查**：若回滚失败触发 `FROZEN`，先执行 `memdock doctor` 检查 `frozen_reason` 与锁状态，核对磁盘文件无误后再执行 `memdock unfreeze`。

@@ -1,9 +1,11 @@
-"""Offline read-only inspection and staging CLI for legacy BlazeBrain memory."""
+"""Offline read-only inspection, staging, and Markdown/Obsidian import CLI."""
 
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from contextlib import nullcontext, suppress
+from datetime import date
 import hashlib
 import json
 import os
@@ -14,10 +16,18 @@ import shutil
 import sys
 from typing import Any
 
-from memdock.cards import MANAGED_DIR_TO_LAYER, Card, load_card
+from memdock.cards import (
+    L1_VALID_VALIDITY,
+    MANAGED_DIR_TO_LAYER,
+    VALID_VISIBILITIES,
+    Card,
+    load_card,
+    scan_space_cards,
+)
 from memdock.errors import ErrorCode, MemDockError
-from memdock.frontmatter import update_frontmatter_lines
+from memdock.frontmatter import parse_document, update_frontmatter_lines
 from memdock.index import ScanIndexBackend
+from memdock.writer import FileLock
 
 INDEX_FILENAMES: frozenset[str] = frozenset({"MEMORY_INDEX.md", "L1_CATALOG.md"})
 _INDEX_FILENAMES_UPPER: frozenset[str] = frozenset(name.upper() for name in INDEX_FILENAMES)
@@ -480,11 +490,310 @@ def stage_legacy_memory(
     }
 
 
+def _clean_import_str(value: Any) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    return text if text else None
+
+
+def _derive_import_filename(
+    rel: Path,
+    rel_posix: str,
+    basename_counts: dict[str, int],
+    used_filenames: set[str],
+) -> str:
+    """Derive a deterministic, non-colliding flat `.md` filename inside target_layer."""
+    ext = ".md"
+    stem = rel.stem
+    norm_base = os.path.normcase(rel.name)
+    if basename_counts.get(norm_base, 0) == 1 and norm_base not in used_filenames:
+        candidate = f"{stem}{ext}"
+    elif len(rel.parts) > 1:
+        parent_prefix = "__".join(rel.parts[:-1])
+        candidate = f"{parent_prefix}__{stem}{ext}"
+    else:
+        candidate = f"{stem}{ext}"
+
+    if os.path.normcase(candidate) in used_filenames:
+        short_hash = hashlib.sha256(rel_posix.encode("utf-8")).hexdigest()[:6]
+        base_stem = candidate[:-3]
+        candidate = f"{base_stem}_{short_hash}{ext}"
+        counter = 2
+        while os.path.normcase(candidate) in used_filenames:
+            candidate = f"{base_stem}_{short_hash}_{counter}{ext}"
+            counter += 1
+
+    used_filenames.add(os.path.normcase(candidate))
+    return candidate
+
+
+def import_markdown_directory(
+    *,
+    source_dir: Path,
+    target_space_root: Path,
+    memory_home: Path,
+    space_id: str,
+    target_layer: str = "L1",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Import generic Markdown/Obsidian notes into an initialized or new space.
+
+    Never modifies source_dir or overwrites existing cards. Conflicting frontmatter
+    (id/layer/validity) is losslessly backed up to imported_* fields on copied files.
+    """
+    if target_layer not in {"L1", "L2"}:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Invalid target_layer {target_layer!r}: expected 'L1' or 'L2'.",
+        )
+    _validate_space_id(space_id)
+    if space_id.lower() == "private":
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Reserved space_id 'private' is not allowed.",
+        )
+
+    resolved_source = _validate_source_dir(source_dir)
+    resolved_target = Path(os.path.realpath(os.fspath(target_space_root)))
+    resolved_home = Path(os.path.realpath(os.fspath(memory_home)))
+
+    if _is_inside_or_equal(resolved_target, resolved_source) or _is_inside_or_equal(
+        resolved_source, resolved_target
+    ):
+        raise MemDockError(
+            ErrorCode.GUARD_FAILED,
+            "Source directory and target space directory must not overlap.",
+        )
+
+    # Recursively collect non-hidden, non-symlink .md files under source_dir.
+    source_files: list[tuple[Path, str, Path]] = []
+    skipped_hidden = 0
+    skipped_count = 0
+
+    for current_root, dirnames, filenames in os.walk(resolved_source, followlinks=False):
+        current_dir = Path(current_root)
+        kept_dirs: list[str] = []
+        for dirname in sorted(dirnames):
+            dir_path = current_dir / dirname
+            if dirname.startswith("."):
+                skipped_hidden += 1
+                skipped_count += 1
+                continue
+            if dir_path.is_symlink():
+                skipped_count += 1
+                continue
+            kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
+
+        for filename in sorted(filenames):
+            file_path = current_dir / filename
+            if filename.startswith("."):
+                skipped_hidden += 1
+                skipped_count += 1
+                continue
+            if file_path.is_symlink():
+                skipped_count += 1
+                continue
+            if not filename.lower().endswith(".md"):
+                skipped_count += 1
+                continue
+            rel = file_path.relative_to(resolved_source)
+            source_files.append((rel, rel.as_posix(), file_path))
+
+    source_files.sort(key=lambda item: item[1])
+
+    basename_counts: dict[str, int] = defaultdict(int)
+    for rel, _rel_posix, _src_path in source_files:
+        basename_counts[os.path.normcase(rel.name)] += 1
+
+    if dry_run:
+        lock_ctx: Any = nullcontext()
+    else:
+        locks_dir = resolved_home / "private" / "locks"
+        locks_dir.mkdir(parents=True, exist_ok=True)
+        lock_ctx = FileLock(locks_dir / f"space_{space_id}.lock")
+
+    today_str = date.today().isoformat()
+    warnings: list[str] = []
+    planned_items: list[tuple[Path, str, bytes]] = []
+
+    with lock_ctx:
+        used_ids: set[str] = set()
+        if resolved_target.is_dir():
+            existing_cards = scan_space_cards(
+                resolved_home, space_id, space_root=resolved_target
+            )
+            for card in existing_cards:
+                if card.id:
+                    used_ids.add(card.id)
+
+        layer_dir = resolved_target / target_layer
+        used_filenames: set[str] = set()
+        if layer_dir.is_dir():
+            for entry in layer_dir.iterdir():
+                used_filenames.add(os.path.normcase(entry.name))
+
+        for rel, rel_posix, src_path in source_files:
+            raw_bytes = src_path.read_bytes()
+            if raw_bytes.startswith(_UTF8_BOM):
+                raw_bytes = raw_bytes[3:]
+            try:
+                raw_text = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise MemDockError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    f"Source file is not valid UTF-8: {rel_posix}",
+                ) from exc
+
+            parsed = parse_document(raw_text)
+            fm = dict(parsed.frontmatter) if isinstance(parsed.frontmatter, dict) else {}
+            updates: dict[str, Any] = {}
+
+            # 1. id normalization & collision backup
+            orig_id = _clean_import_str(fm.get("id"))
+            if orig_id is None:
+                new_id = _allocate_card_id(space_id, rel_posix, used_ids)
+                updates["id"] = new_id
+            elif orig_id in used_ids:
+                updates["imported_id"] = orig_id
+                new_id = _allocate_card_id(space_id, rel_posix, used_ids)
+                updates["id"] = new_id
+                msg = (
+                    f"{rel_posix}: colliding id '{orig_id}' backed up to "
+                    f"imported_id and reassigned '{new_id}'."
+                )
+                warnings.append(msg)
+                _log("WARN", msg)
+            else:
+                used_ids.add(orig_id)
+
+            # 2. layer normalization & conflict backup
+            orig_layer = _clean_import_str(fm.get("layer"))
+            if orig_layer is not None and orig_layer != target_layer:
+                updates["imported_layer"] = orig_layer
+                msg = (
+                    f"{rel_posix}: conflicting layer '{orig_layer}' backed up to "
+                    f"imported_layer and normalized to '{target_layer}'."
+                )
+                warnings.append(msg)
+                _log("WARN", msg)
+            if orig_layer != target_layer:
+                updates["layer"] = target_layer
+
+            # 3. validity normalization & invalid backup
+            orig_validity = _clean_import_str(fm.get("validity"))
+            if orig_validity is None:
+                updates["validity"] = "current"
+            elif orig_validity.lower() not in L1_VALID_VALIDITY:
+                updates["imported_validity"] = orig_validity
+                updates["validity"] = "current"
+                msg = (
+                    f"{rel_posix}: invalid validity '{orig_validity}' backed up to "
+                    "imported_validity and normalized to 'current'."
+                )
+                warnings.append(msg)
+                _log("WARN", msg)
+
+            # 4. title, visibility, updated defaults
+            if _clean_import_str(fm.get("title")) is None:
+                updates["title"] = src_path.stem
+
+            orig_vis = _clean_import_str(fm.get("visibility"))
+            if orig_vis is None or orig_vis.lower() not in VALID_VISIBILITIES:
+                updates["visibility"] = "private"
+
+            if _clean_import_str(fm.get("updated")) is None:
+                updates["updated"] = today_str
+
+            out_text = update_frontmatter_lines(raw_text, updates)
+            if not out_text.endswith("\n"):
+                out_text += "\n"
+            out_bytes = out_text.encode("utf-8")
+
+            dst_filename = _derive_import_filename(
+                rel, rel_posix, basename_counts, used_filenames
+            )
+            dst_path = layer_dir / dst_filename
+            planned_items.append((dst_path, f"{target_layer}/{dst_filename}", out_bytes))
+
+        if dry_run:
+            return {
+                "space_id": space_id,
+                "target_layer": target_layer,
+                "target_space_root": str(resolved_target),
+                "dry_run": True,
+                "imported_count": len(planned_items),
+                "planned_files": [rel_dst for _dst, rel_dst, _data in planned_items],
+                "skipped_count": skipped_count,
+                "skipped_hidden": skipped_hidden,
+                "warning_count": len(warnings),
+                "warnings": warnings,
+            }
+
+        created_paths: list[Path] = []
+        created_layer_dir = not layer_dir.exists()
+        try:
+            layer_dir.mkdir(parents=True, exist_ok=True)
+            for dst_path, _rel_dst, out_bytes in planned_items:
+                if dst_path.exists():
+                    raise MemDockError(
+                        ErrorCode.GUARD_FAILED,
+                        f"Refusing to overwrite existing card: {dst_path.name}",
+                    )
+                dst_path.write_bytes(out_bytes)
+                created_paths.append(dst_path)
+
+            # Post-write verification: every created card loads cleanly and space has zero duplicate IDs.
+            for created_path in created_paths:
+                card = load_card(space_id, resolved_target, created_path)
+                if not card.id:
+                    raise MemDockError(
+                        ErrorCode.GUARD_FAILED,
+                        f"Imported card is missing an ID: {created_path.name}",
+                    )
+
+            all_cards = scan_space_cards(
+                resolved_home, space_id, space_root=resolved_target
+            )
+            seen_ids: set[str] = set()
+            for card in all_cards:
+                if card.id is None:
+                    continue
+                if card.id in seen_ids:
+                    raise MemDockError(
+                        ErrorCode.DUPLICATE_ID,
+                        f"Duplicate card ID '{card.id}' detected after import into '{space_id}'.",
+                    )
+                seen_ids.add(card.id)
+        except Exception:
+            for created_path in reversed(created_paths):
+                with suppress(OSError):
+                    created_path.unlink(missing_ok=True)
+            if created_layer_dir:
+                with suppress(OSError):
+                    layer_dir.rmdir()
+            raise
+
+    return {
+        "space_id": space_id,
+        "target_layer": target_layer,
+        "target_space_root": str(resolved_target),
+        "dry_run": False,
+        "imported_count": len(created_paths),
+        "imported_files": [rel_dst for _dst, rel_dst, _data in planned_items],
+        "skipped_count": skipped_count,
+        "skipped_hidden": skipped_hidden,
+        "warning_count": len(warnings),
+        "warnings": warnings,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for `memdock-migrate`."""
     parser = argparse.ArgumentParser(
         prog="memdock-migrate",
-        description="Read-only inspection and staging utility for legacy BlazeBrain memory.",
+        description="Read-only inspection and staging utility for legacy L0/L1 memory.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 

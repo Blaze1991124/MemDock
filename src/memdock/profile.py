@@ -11,7 +11,7 @@ import secrets
 from typing import Any
 
 from memdock.cards import Card, scan_space_cards
-from memdock.config import HubConfig
+from memdock.config import HubConfig, canonical_key
 from memdock.errors import ErrorCode, MemDockError
 from memdock.frontmatter import compute_version, parse_document, render_new_card
 from memdock.index import (
@@ -261,8 +261,14 @@ def _format_bullets(items: list[ProfileItem]) -> str:
     return "\n".join(f"- {_flatten_item_text(item.text)}" for item in items)
 
 
-def _scan_unique_space_cards(memory_home: Path, space_id: str) -> list[Card]:
-    cards = scan_space_cards(memory_home, space_id)
+def _scan_unique_space_cards(
+    memory_home: Path, space_id: str, *, space_root: Path | None = None
+) -> list[Card]:
+    default_root = memory_home / "spaces" / space_id
+    if space_root is None or canonical_key(space_root) == canonical_key(default_root):
+        cards = scan_space_cards(memory_home, space_id)
+    else:
+        cards = scan_space_cards(memory_home, space_id, space_root=space_root)
     seen_ids: set[str] = set()
     for card in cards:
         if card.id:
@@ -371,7 +377,10 @@ class ProfileStore:
         snapshot: dict[str, dict[str, Card] | None] = {}
         for space_id in space_ids:
             try:
-                cards = _scan_unique_space_cards(self.config.memory_home, space_id)
+                space_root = self.config.resolve_space_root(space_id)
+                cards = _scan_unique_space_cards(
+                    self.config.memory_home, space_id, space_root=space_root
+                )
             except MemDockError:
                 snapshot[space_id] = None
             else:
@@ -518,7 +527,10 @@ class ProfileStore:
 
         candidates: list[tuple[int, Card]] = []
         for space_id in validated_spaces:
-            cards = _scan_unique_space_cards(self.config.memory_home, space_id)
+            space_root = self.config.resolve_space_root(space_id)
+            cards = _scan_unique_space_cards(
+                self.config.memory_home, space_id, space_root=space_root
+            )
             for card in cards:
                 if not card.is_active or card.id is None or not card.profile_hint:
                     continue

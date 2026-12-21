@@ -13,6 +13,7 @@ from memdock.cards import (
     load_card,
     scan_space_cards,
 )
+from memdock.config import HubConfig
 from memdock.errors import ErrorCode, MemDockError
 from memdock.security import assert_within_root
 
@@ -375,9 +376,22 @@ class ScanIndexBackend:
     write version checks, and profile revocation checks never trust cached state.
     """
 
-    def __init__(self, memory_home: Path) -> None:
+    def __init__(
+        self, memory_home: Path, *, config: HubConfig | None = None
+    ) -> None:
         self.memory_home = memory_home
+        self._config = config
         self._cache: dict[str, dict[str, tuple[int, int, int, Card]]] = {}
+
+    def update_config(self, config: HubConfig) -> None:
+        """Refresh the HubConfig used to resolve external and in_repo space roots."""
+        self._config = config
+
+    def _resolve_space_root(self, bound_space: str) -> Path:
+        if self._config is not None:
+            return self._config.resolve_space_root(bound_space)
+        spaces_root = self.memory_home / "spaces"
+        return assert_within_root(spaces_root / bound_space, spaces_root)
 
     def invalidate(self, bound_space: str | None = None) -> None:
         """Immediately evict cached search entries for bound_space (or all spaces)."""
@@ -400,8 +414,7 @@ class ScanIndexBackend:
         return cards
 
     def _scan_unique_cards_cached(self, bound_space: str) -> list[Card]:
-        spaces_root = self.memory_home / "spaces"
-        space_root = assert_within_root(spaces_root / bound_space, spaces_root)
+        space_root = self._resolve_space_root(bound_space)
         if not space_root.is_dir():
             self._cache.pop(bound_space, None)
             return []
@@ -442,7 +455,13 @@ class ScanIndexBackend:
         return self._assert_unique_ids(cards)
 
     def _scan_unique_cards_fresh(self, bound_space: str) -> list[Card]:
-        cards = scan_space_cards(self.memory_home, bound_space)
+        if self._config is not None:
+            space_root = self._config.resolve_space_root(bound_space)
+            cards = scan_space_cards(
+                self.memory_home, bound_space, space_root=space_root
+            )
+        else:
+            cards = scan_space_cards(self.memory_home, bound_space)
         return self._assert_unique_ids(cards)
 
     def search(

@@ -14,7 +14,7 @@ import secrets
 import time
 from typing import Any
 
-from memdock.cards import L0_CLOSED_LIFECYCLES, scan_space_cards
+from memdock.cards import L0_CLOSED_LIFECYCLES, VALID_VISIBILITIES, scan_space_cards
 from memdock.config import HubConfig, SpaceBinding, canonical_key
 from memdock.errors import ErrorCode, MemDockError
 from memdock.frontmatter import (
@@ -36,6 +36,7 @@ CORE_WRITABLE_FIELDS: frozenset[str] = frozenset(
         "business_fact_as_of",
         "profile_hint",
         "parent_id",
+        "visibility",
         "body",
         "replace",
     }
@@ -394,6 +395,21 @@ def atomic_write_with_backup(
         raise
 
 
+def _validate_and_normalize_visibility(value: Any) -> str:
+    if not isinstance(value, str):
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "visibility must be a string ('private' or 'shareable').",
+        )
+    normalized = value.strip().lower()
+    if normalized not in VALID_VISIBILITIES:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"visibility must be one of: {', '.join(sorted(VALID_VISIBILITIES))}.",
+        )
+    return normalized
+
+
 def _validate_changes_keys(
     changes: dict[str, Any] | None,
     binding: SpaceBinding,
@@ -417,6 +433,8 @@ def _validate_changes_keys(
                 ErrorCode.INVALID_ARGUMENT,
                 f"Field '{key}' is not allowed for this space.",
             )
+    if "visibility" in changes:
+        _validate_and_normalize_visibility(changes["visibility"])
 
 
 def _require_non_empty_str(value: Any, name: str) -> str:
@@ -454,10 +472,12 @@ class MemoryWriter:
         run_core_guard(binding.space_id, space_root, card_path, self.config.memory_home)
         run_external_guard(binding, space_root, card_path, action)
 
-    def _generate_unique_id(self, space_id: str) -> str:
+    def _generate_unique_id(self, space_id: str, space_root: Path) -> str:
         existing_ids = {
             card.id
-            for card in scan_space_cards(self.config.memory_home, space_id)
+            for card in scan_space_cards(
+                self.config.memory_home, space_id, space_root=space_root
+            )
             if card.id
         }
         candidate = f"m_{secrets.token_hex(4)}"
@@ -500,7 +520,7 @@ class MemoryWriter:
         assert_not_frozen(self.config.memory_home)
 
         lock_path = self.config.memory_home / "private" / "locks" / f"space_{space_id}.lock"
-        space_root = self.config.memory_home / "spaces" / space_id
+        space_root = self.config.resolve_space_root(space_id)
 
         with FileLock(lock_path, timeout_seconds=self.lock_timeout_seconds):
             assert_not_frozen(self.config.memory_home)
@@ -551,7 +571,7 @@ class MemoryWriter:
         else:
             target_subdir = layer
 
-        new_id = self._generate_unique_id(binding.space_id)
+        new_id = self._generate_unique_id(binding.space_id, space_root)
         frontmatter: dict[str, Any] = {
             "id": new_id,
             "title": title,
@@ -575,7 +595,10 @@ class MemoryWriter:
                 continue
             if value is None or (key == "profile_hint" and value == ""):
                 continue
-            frontmatter[key] = value
+            if key == "visibility":
+                frontmatter[key] = _validate_and_normalize_visibility(value)
+            else:
+                frontmatter[key] = value
 
         new_bytes = render_new_card(frontmatter, body).encode("utf-8")
         target_path = space_root / target_subdir / f"{new_id}.md"
@@ -674,6 +697,8 @@ class MemoryWriter:
                 continue
             if key == "title":
                 meta_updates[key] = _require_non_empty_str(value, "title")
+            elif key == "visibility":
+                meta_updates[key] = _validate_and_normalize_visibility(value)
             else:
                 meta_updates[key] = value
 

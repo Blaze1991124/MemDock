@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from memdock.config import canonical_path
 from memdock.errors import ErrorCode, MemDockError
 from memdock.frontmatter import compute_version, parse_document
 from memdock.security import assert_within_root
@@ -26,6 +27,7 @@ L1_VALID_VALIDITY: frozenset[str] = frozenset(
 L2_INACTIVE_VALIDITY: frozenset[str] = frozenset(
     {"historical", "superseded", "deprecated"}
 )
+VALID_VISIBILITIES: frozenset[str] = frozenset({"private", "shareable"})
 
 _IGNORED_INDEX_FILES: frozenset[str] = frozenset({"MEMORY_INDEX.MD", "L1_CATALOG.MD"})
 _NEWLINE_RE = re.compile(r"\r\n|\n")
@@ -81,6 +83,7 @@ class Card:
     body: str
     is_active: bool
     layer_conflict: bool
+    visibility: str = "private"
 
 
 def _clean_optional_str(value: Any) -> str | None:
@@ -164,6 +167,15 @@ def load_card(space_id: str, space_root: Path, file_path: Path) -> Card:
     # Strictly read business_fact_as_of without falling back to updated, date, or mtime.
     business_fact_as_of = _clean_optional_str(fm.get("business_fact_as_of"))
 
+    raw_visibility = fm.get("visibility")
+    if (
+        isinstance(raw_visibility, str)
+        and raw_visibility.strip().lower() in VALID_VISIBILITIES
+    ):
+        visibility = raw_visibility.strip().lower()
+    else:
+        visibility = "private"
+
     return Card(
         id=_clean_optional_str(fm.get("id")),
         space_id=space_id,
@@ -184,11 +196,17 @@ def load_card(space_id: str, space_root: Path, file_path: Path) -> Card:
         body=parsed.body,
         is_active=is_active,
         layer_conflict=layer_conflict,
+        visibility=visibility,
     )
 
 
-def scan_space_cards(memory_home: Path, space_id: str) -> list[Card]:
-    """Scan only direct managed subdirs under `<memory_home>/spaces/<space_id>/`."""
+def scan_space_cards(
+    memory_home: Path,
+    space_id: str,
+    *,
+    space_root: Path | None = None,
+) -> list[Card]:
+    """Scan only direct managed subdirs under space_root (or `<memory_home>/spaces/<space_id>/`)."""
     if (
         not space_id
         or "/" in space_id
@@ -198,12 +216,16 @@ def scan_space_cards(memory_home: Path, space_id: str) -> list[Card]:
     ):
         return []
 
-    spaces_root = memory_home / "spaces"
-    space_root = spaces_root / space_id
-    if not space_root.is_dir():
-        return []
-
-    resolved_space_root = assert_within_root(space_root, memory_home)
+    if space_root is not None:
+        if not space_root.is_dir():
+            return []
+        resolved_space_root = canonical_path(space_root)
+    else:
+        spaces_root = memory_home / "spaces"
+        default_space_root = spaces_root / space_id
+        if not default_space_root.is_dir():
+            return []
+        resolved_space_root = assert_within_root(default_space_root, memory_home)
     cards: list[Card] = []
 
     for managed_dir in sorted(MANAGED_DIR_TO_LAYER):

@@ -1,4 +1,4 @@
-"""TDD tests for Task 8: offline BlazeBrain inspect/stage migration CLI."""
+"""TDD tests for offline legacy inspect/stage migration CLI."""
 
 from __future__ import annotations
 
@@ -28,8 +28,8 @@ def _snapshot_tree(root: Path) -> dict[str, str]:
     return snapshot
 
 
-def _build_synthetic_blazebrain(source_dir: Path) -> dict[str, Any]:
-    """Create a synthetic 154-Markdown BlazeBrain-shaped corpus (no private data)."""
+def _build_synthetic_legacy_corpus(source_dir: Path) -> dict[str, Any]:
+    """Create a synthetic 154-Markdown legacy-shaped corpus (no private data)."""
     l0_active = source_dir / "L0_Active"
     l0_closed = source_dir / "L0_Closed"
     l1_dir = source_dir / "L1"
@@ -167,13 +167,13 @@ def _migrate_cmd() -> list[str]:
 
 
 def test_inspect_counts_and_never_modifies_source(tmp_path: Path) -> None:
-    """inspect reports exact 154-file BlazeBrain stats without touching source files."""
+    """inspect reports exact 154-file legacy corpus stats without touching source files."""
     from memdock.migrate import INDEX_FILENAMES, inspect_legacy_memory
 
     assert INDEX_FILENAMES == frozenset({"MEMORY_INDEX.md", "L1_CATALOG.md"})
 
-    source_dir = tmp_path / "blazebrain_memory"
-    expected = _build_synthetic_blazebrain(source_dir)
+    source_dir = tmp_path / "legacy_memory"
+    expected = _build_synthetic_legacy_corpus(source_dir)
     before = _snapshot_tree(source_dir)
 
     report = inspect_legacy_memory(source_dir)
@@ -243,8 +243,8 @@ def test_stage_copies_assigns_ids_preserves_fields_and_loads_in_index(
     """stage copies 152 cards, assigns deterministic IDs only in copy, and verifies in index."""
     from memdock.migrate import stage_legacy_memory
 
-    source_dir = tmp_path / "blazebrain_memory"
-    _build_synthetic_blazebrain(source_dir)
+    source_dir = tmp_path / "legacy_memory"
+    _build_synthetic_legacy_corpus(source_dir)
     before = _snapshot_tree(source_dir)
 
     memory_home = tmp_path / "memory_home"
@@ -276,7 +276,7 @@ def test_stage_copies_assigns_ids_preserves_fields_and_loads_in_index(
     assert (target_space_dir / "L0_Closed").is_dir()
     assert (target_space_dir / "L1").is_dir()
 
-    # Check deterministic ID, preserved BlazeBrain fields, body, and no UTF-8 BOM.
+    # Check deterministic ID, preserved extension fields, body, and no UTF-8 BOM.
     sample_rel = "L0_Active/active_00.md"
     staged_bytes = (target_space_dir / sample_rel).read_bytes()
     assert not staged_bytes.startswith(b"\xef\xbb\xbf")
@@ -325,8 +325,8 @@ def test_stage_dry_run_writes_nothing_and_refuses_non_empty_target(
     """dry_run creates no files; non-empty target, nested target, and bad space_id fail closed."""
     from memdock.migrate import stage_legacy_memory
 
-    source_dir = tmp_path / "blazebrain_memory"
-    _build_synthetic_blazebrain(source_dir)
+    source_dir = tmp_path / "legacy_memory"
+    _build_synthetic_legacy_corpus(source_dir)
     before = _snapshot_tree(source_dir)
 
     dry_target = tmp_path / "memory_home" / "spaces" / "work"
@@ -360,8 +360,8 @@ def test_stage_dry_run_writes_nothing_and_refuses_non_empty_target(
 
 def test_migrate_cli_inspect_and_stage_json_roundtrip(tmp_path: Path) -> None:
     """memdock-migrate inspect/stage --json emits clean JSON on stdout and logs on stderr."""
-    source_dir = tmp_path / "blazebrain_memory"
-    _build_synthetic_blazebrain(source_dir)
+    source_dir = tmp_path / "legacy_memory"
+    _build_synthetic_legacy_corpus(source_dir)
     before = _snapshot_tree(source_dir)
 
     cmd_base = _migrate_cmd()

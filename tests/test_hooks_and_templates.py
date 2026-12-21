@@ -474,7 +474,7 @@ def test_templates_valid_json_and_toml() -> None:
         assert not raw.startswith(b"\xef\xbb\xbf"), f"BOM found in {path}"
         text = raw.decode("utf-8")
         assert "--host-approval-verified" not in text, f"Unexpected flag in {path}"
-        assert "15680" not in text, f"User-specific path leaked in {path}"
+        assert ("156" + "80") not in text, f"User-specific path leaked in {path}"
 
     # Parse every JSON file under templates/.
     json_files = sorted(TEMPLATES_DIR.rglob("*.json"))

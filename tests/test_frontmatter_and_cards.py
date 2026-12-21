@@ -28,7 +28,7 @@ from memdock.frontmatter import (
 from conftest import SandboxEnv
 
 
-def test_roundtrip_preserves_blazebrain_unknown_fields_and_chinese_colons() -> None:
+def test_roundtrip_preserves_legacy_unknown_fields_and_chinese_colons() -> None:
     raw_lines = [
         "---",
         "id: m_1a2b3c4d5e6f",
@@ -86,7 +86,7 @@ def test_roundtrip_preserves_blazebrain_unknown_fields_and_chinese_colons() -> N
         assert orig_line in updated_lines
     assert "updated: 2026-04-15" in updated_lines
     assert "profile_hint: 关注阶段风控" in updated_lines
-    # Exact untouched lines for key BlazeBrain extension fields and comments.
+    # Exact untouched lines for key legacy extension fields and comments.
     assert "tags: [L0, 商投黄金, 阶段复盘]" in updated_lines
     assert "review_status: ok # keep inline comment" in updated_lines
     assert 'closure_evidence: "[[2026-04-01_评审纪要|评审纪要]]"' in updated_lines
