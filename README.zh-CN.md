@@ -14,9 +14,7 @@
 
 <p>
   <a href="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://pypi.org/project/memdock/"><img alt="PyPI" src="https://img.shields.io/pypi/v/memdock.svg"></a>
-  <a href="https://pypi.org/project/memdock/"><img alt="PyPI Downloads" src="https://img.shields.io/pypi/dm/memdock.svg"></a>
-  <a href="https://github.com/Blaze1991124/MemDock/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/Blaze1991124/MemDock?style=flat"></a>
+  <a href="https://pypi.org/project/memdock/"><img alt="PyPI" src="https://img.shields.io/pypi/v/memdock"></a>
   <a href="https://github.com/Blaze1991124/MemDock/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-blue.svg"></a>
   <a href="https://github.com/Blaze1991124/MemDock/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache_2.0-blue.svg"></a>
 </p>
@@ -43,7 +41,11 @@
 在任意项目目录中，把下面这句话直接发给 Claude Code、Cursor、Codex CLI 或 Antigravity：
 
 ```text
-请按 https://github.com/Blaze1991124/MemDock 中的 docs/INSTALL_FOR_AGENTS.md 执行安装（优先 uv tool install memdock，备选 uv tool install git+https://github.com/Blaze1991124/MemDock），在当前项目运行 memdock init --json 完成绑定，再执行 memdock doctor --json 自检，并告诉我何时重载 MCP。
+请按 https://github.com/Blaze1991124/MemDock 中的 docs/INSTALL_FOR_AGENTS.md
+执行安装（优先 uv tool install memdock，
+备选 uv tool install git+https://github.com/Blaze1991124/MemDock），
+在当前项目运行 memdock init --json 完成绑定，
+再执行 memdock doctor --json 自检，并告诉我何时重载 MCP。
 ```
 
 ### 方式二：手动安装（需要 Python 3.11+ 与 [`uv`](https://docs.astral.sh/uv/)）
