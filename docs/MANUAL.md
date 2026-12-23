@@ -1,6 +1,6 @@
 # MemDock 操作手册（V1.6 开源通用版）
 
-本手册说明 `MemDock` V1.6（包版本 `0.3.1`）的统一 CLI（`memdock`）、双存储模式（`external` / `in_repo`）、写入前密钥扫描护栏（`SECRET_DETECTED`）、私密判断与段落级隐私块防外泄护栏（`visibility` / `<private>`）、章节行号溯源与 `ToolAnnotations`、内置空间预设包（Space Presets）、多客户端接入适配器（`antigravity`、`codex`、`claude-desktop`、`claude-code`、`cursor`、`generic`）、Markdown / Obsidian 笔记导入，以及离线运维恢复命令（`doctor` / `trash` / `backups` / `unlock` / `unfreeze`）。
+本手册说明 `MemDock` V1.6（包版本 `0.3.2`）的统一 CLI（`memdock`）、双存储模式（`external` / `in_repo`）、写入前密钥扫描护栏（`SECRET_DETECTED`）、私密判断与段落级隐私块防外泄护栏（`visibility` / `<private>`）、章节行号溯源与 `ToolAnnotations`、内置空间预设包（Space Presets）、多客户端接入适配器（`antigravity`、`codex`、`claude-desktop`、`claude-code`、`cursor`、`generic`）、Markdown / Obsidian 笔记导入，以及离线运维恢复命令（`doctor` / `trash` / `backups` / `unlock` / `unfreeze`）。
 
 > **核心安全边界**：
 > 1. 所有运行期状态（`private/locks/`、`private/backups/`、`private/trash/`）与跨项目顶层画像（`user/profile.md`）始终存放在外部 `<MEMORY_HOME>`（默认 `~/.memdock`），绝不写入项目 Git 仓。

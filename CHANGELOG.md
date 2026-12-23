@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-23
+
+### Added
+- Centered bilingual README hero with adaptive light/dark SVG logo (`logo-light.svg` / `logo-dark.svg`), PyPI Downloads and GitHub Stars badges, in-page anchor navigation, and `demo.gif` preview.
+- High-DPI static architecture diagrams (`architecture-{light,dark}.png`, `architecture-zh-{light,dark}.png`) replacing raw Mermaid blocks for clean GitHub and PyPI rendering.
+- `CODE_OF_CONDUCT.md` (Contributor Covenant v2.1, aligned with `SECURITY.md` private reporting) and `.github/ISSUE_TEMPLATE/config.yml` routing Q&A and Show & Tell to GitHub Discussions.
+- `Programming Language :: Python :: 3.13` classifier in `pyproject.toml` (verified on Python 3.13 locally and in CI).
+
+### Changed
+- Rewrote all image and repository document links in `README.md` and `README.zh-CN.md` to absolute `raw.githubusercontent.com` / `github.com/.../blob/main/` URLs for PyPI compatibility.
+- Folded secondary client setups and verbose recovery CLI commands in both READMEs under `<details><summary>` sections.
+- Optimized `.github/workflows/ci.yml`: added `paths-ignore` for docs/templates, `permissions: contents: read`, PR-only `concurrency` cancellation, and streamlined matrix (`ubuntu-latest` × `3.11`/`3.12`/`3.13`, `windows-latest` & `macos-latest` × `3.12`).
+
 ## [0.3.1] - 2026-12-23
 
 ### Added

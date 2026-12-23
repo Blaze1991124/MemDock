@@ -7,4 +7,4 @@ __all__ = ["__version__"]
 try:
     __version__ = _pkg_version("memdock")
 except PackageNotFoundError:
-    __version__ = "0.3.1"
+    __version__ = "0.3.2"

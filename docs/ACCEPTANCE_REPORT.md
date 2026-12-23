@@ -92,3 +92,21 @@
 | **README 中英拆分** | 英文首页 `README.md`（仅顶部切换链接含 `简体中文`）+ 中文镜像 `README.zh-CN.md` | **通过**：`tests/test_repo_hygiene.py` |
 | **PyPI 元数据与发布流** | PEP 639 `license = "Apache-2.0"`、`license-files`、`keywords`、`classifiers`、`[project.urls]`、`.github/workflows/release.yml`、`templates/config.example.toml` | **通过**：`uv build`、`tests/test_hooks_and_templates.py` |
 | **社区基建与版本同步** | `SECURITY.md`、`CONTRIBUTING.md`、`CHANGELOG.md`、Issue/PR 模板、`docs/MANUAL.md`、`AGENTS.md` | **通过**：`tests/test_repo_hygiene.py`、`tests/test_bundled_sync.py` |
+
+---
+
+## 6. `0.3.2` 开源展示、CI 与社区规范验收记录
+
+- **日期**：2026-12-23
+- **版本**：`0.3.2`（运行期依赖保持仅 `mcp>=2.4.0,<3`；零新增第三方依赖）
+- **环境刷新**：`uv sync --dev` → `memdock==0.3.1` 升级至 `memdock==0.3.2`（退出码 `0`）
+- **CLI 版本校验**：`uv run --no-sync memdock --version` → `memdock 0.3.2`（退出码 `0`）
+- **全量回归**：`uv run --no-sync pytest -v` → **141 passed in 26.32s**（Python `3.12.15`，0 failed）；另以独立环境实测 Python `3.13.1` → **141 passed in 30.51s**
+- **构建产物与元数据校验**：`uv build` → 成功生成 `memdock-0.3.2.tar.gz`（`1,286,107` 字节）与 `memdock-0.3.2-py3-none-any.whl`（`122,034` 字节）；`twine check` 双产物均 **PASSED**
+- **CI 矩阵验证**（前置提交 `cb335d7`，Run `#51311645120`）：`ubuntu-latest`（`3.11`/`3.12`/`3.13`）与 `windows-latest`（`3.12`）均 `success`；`macos-latest`（`3.12`）因 GitHub arm64 Runner 容量排队 15 分钟未被分配而取消（非代码问题）
+
+| 迭代项 | 验证内容 | 结论 |
+| --- | --- | --- |
+| **双语 README Hero 与 PyPI 兼容** | 居中 Hero + 深浅色 SVG Logo + 单行 6 徽章 + 锚点导航 + `demo.gif`；移除 Mermaid 改为 2x PNG 架构图（EN/ZH 深浅色共 4 张）；全部链接与图片改为绝对 URL；次要客户端与运维恢复命令 `<details>` 折叠 | **通过**：33×2 URL 零相对路径/零缺失；`readme-renderer` GFM 模拟渲染通过（保留全部 9 张图、4 组折叠与 10 个代码块）；上线资源全部 HTTP 200 |
+| **CI 配置优化** | `paths-ignore`、`permissions: contents: read`、仅 PR 取消并发运行、5 组合精简矩阵 | **通过**：`pyyaml` 校验通过，GitHub Actions 实测生成精确 5 矩阵任务 |
+| **社区规范与打包元数据** | `CODE_OF_CONDUCT.md`（Contributor Covenant v2.1，对齐 `SECURITY.md` 私有上报）、`.github/ISSUE_TEMPLATE/config.yml`（引流至 Discussions，`has_discussions=True`）、`pyproject.toml` 新增 Python 3.13 classifier | **通过**：`pyyaml`、`twine check`、`tests/test_repo_hygiene.py`、`tests/test_v16_features.py` |
