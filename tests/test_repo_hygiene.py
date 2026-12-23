@@ -51,6 +51,11 @@ def _read_utf8_no_bom(path: Path) -> str:
     return raw.decode("utf-8")
 
 
+_SKIP_SUFFIXES = frozenset(
+    {".pyc", ".pyo", ".gif", ".png", ".jpg", ".jpeg", ".webp", ".ico"}
+)
+
+
 def _iter_public_files() -> list[Path]:
     targets: list[Path] = []
     for rel in ("src", "templates", "tests", "docs", ".github"):
@@ -60,7 +65,7 @@ def _iter_public_files() -> list[Path]:
         for path in sorted(base.rglob("*")):
             if not path.is_file():
                 continue
-            if "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}:
+            if "__pycache__" in path.parts or path.suffix.lower() in _SKIP_SUFFIXES:
                 continue
             if path.resolve() == THIS_FILE:
                 continue

@@ -9,9 +9,7 @@
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-<!-- Demo GIF placeholder: uncomment once recorded
 ![MemDock demo: zero-config bind, mem_index lookup, secret-scan block, and clean git status](docs/assets/demo.gif)
--->
 
 ---
 

@@ -9,9 +9,7 @@
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-<!-- Demo GIF 占位：录屏后取消注释
 ![MemDock 演示：零配置绑定、mem_index 检索、密钥拦截与干净的 git status](docs/assets/demo.gif)
--->
 
 ---
 
