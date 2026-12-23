@@ -18,7 +18,6 @@ from memdock import benchmark as benchmark_mod
 from memdock import bind as bind_mod
 from memdock import server as server_mod
 from memdock.adapters import (
-    apply_client_adapter,
     default_server_name,
     resolve_python_executable,
 )
@@ -32,7 +31,7 @@ from memdock.config import (
 )
 from memdock.errors import ErrorCode, MemDockError
 from memdock.migrate import import_markdown_directory, stage_legacy_memory
-from memdock.presets import PRESETS, get_preset
+from memdock.presets import PRESETS
 
 _VALID_WRITE_POLICIES = ("ask_delete_only", "ask_all", "auto")
 _BIND_DELEGATED = frozenset({"bind", "curate", "verify"})
@@ -526,7 +525,7 @@ def _handle_init(rest: list[str]) -> int:
         raise MemDockError(
             ErrorCode.GUARD_FAILED,
             "Detected an ephemeral uvx/cache Python environment. "
-            "Install MemDock permanently with `uv tool install git+https://github.com/<org>/MemDock` "
+            "Install MemDock permanently with `uv tool install git+https://github.com/Blaze1991124/MemDock` "
             "before running `memdock init` (or pass --allow-ephemeral to override).",
         )
 
@@ -612,6 +611,13 @@ def _handle_init(rest: list[str]) -> int:
         for c in clients
         for rel in _planned_client_files(c, space_id)
     )
+    existing_clients: list[str] = []
+    if existing_match is not None:
+        raw_existing_clients = existing_match.get("clients")
+        if isinstance(raw_existing_clients, list) and raw_existing_clients:
+            existing_clients = [str(c) for c in raw_existing_clients]
+        else:
+            existing_clients = [str(existing_match.get("client", "antigravity"))]
     if (
         existing_match is not None
         and not args.allow_update
@@ -623,6 +629,7 @@ def _handle_init(rest: list[str]) -> int:
         and str(existing_match.get("preset", "general")) == args.preset
         and bool(existing_match.get("read_only", True)) == read_only
         and str(existing_match.get("client", "antigravity")) == primary_client
+        and existing_clients == clients
     ):
         payload = {
             "status": "already_bound",
@@ -658,6 +665,7 @@ def _handle_init(rest: list[str]) -> int:
         memory_subdir=memory_subdir,
         preset=args.preset,
         client=primary_client,
+        clients=clients,
         git_exclude=False if args.no_git_exclude else None,
         with_l0_guard=bool(args.with_l0_guard),
         output_path=args.output,
@@ -666,37 +674,6 @@ def _handle_init(rest: list[str]) -> int:
     written_paths: list[Path] = [Path(p) for p in res.get("files_written", [])]
     notes: list[str] = list(res.get("notes", []))
     snippet = res.get("snippet")
-
-    # Apply any additional detected/requested clients.
-    preset_obj = get_preset(args.preset)
-    for extra_client in clients[1:]:
-        extra_git_exclude = (
-            False
-            if args.no_git_exclude
-            else (
-                norm_storage == "external"
-                or extra_client in {"antigravity", "codex", "claude-code", "cursor"}
-            )
-        )
-        extra_res = apply_client_adapter(
-            client=extra_client,
-            workspace=ws_canon,
-            memory_home=mem_home,
-            space_id=space_id,
-            server_name=default_server_name(space_id, extra_client),
-            write_policy=args.write_policy,
-            read_only=read_only,
-            storage_mode=norm_storage,
-            memory_subdir=memory_subdir,
-            preset=preset_obj,
-            git_exclude=extra_git_exclude,
-            python_exe=py_exe,
-            output_path=None,
-        )
-        written_paths.extend(extra_res.files_written)
-        notes.extend(extra_res.notes)
-        if snippet is None and extra_res.snippet is not None:
-            snippet = extra_res.snippet
 
     extra_steps: list[dict[str, str]] = []
     if args.link_rules:

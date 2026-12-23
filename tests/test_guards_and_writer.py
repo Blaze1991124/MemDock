@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from conftest import SandboxEnv
-from memdock.config import SpaceBinding, load_config
+from memdock.config import HubConfig, SpaceBinding, load_config
 from memdock.errors import ErrorCode, MemDockError
 from memdock.frontmatter import compute_version
 from memdock.guards import run_core_guard, run_external_guard
@@ -1048,4 +1048,127 @@ def test_l0_move_collision_fails_closed_without_overwriting(
     assert active_path.read_bytes() == active_bytes
     assert closed_path.read_bytes() == closed_bytes
     assert list(backups_dir.iterdir()) == []
+
+
+def test_delete_and_rollback_handle_cross_device_exdev_and_winerror17(
+    sandbox_home: SandboxEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import errno as _errno
+
+    _enable_writes(sandbox_home)
+    writer, index = _make_writer(sandbox_home)
+
+    created = writer.write_card(
+        "work",
+        "create",
+        layer="L1",
+        changes={"title": "Cross Device Card", "body": "important body"},
+        summary="seed",
+        evidence="test",
+    )
+    card_id = created["id"]
+    card_path = index.resolve("work", card_id).file_path
+    orig_bytes = card_path.read_bytes()
+
+    real_replace = os.replace
+    triggered = {"count": 0}
+
+    def fake_exdev_replace(src: Path | str, dst: Path | str) -> None:
+        src_p, dst_p = Path(src), Path(dst)
+        # Simulate cross-device error when moving between space dir and trash dir
+        if ".memdock_tmp_" not in src_p.name and src_p.parent != dst_p.parent:
+            triggered["count"] += 1
+            if triggered["count"] == 1:
+                raise OSError(_errno.EXDEV, "Invalid cross-device link")
+            class _FakeWinError17(OSError):
+                winerror = 17
+
+            raise _FakeWinError17(0, "Cannot move to a different disk drive")
+        real_replace(src, dst)
+
+    # First test: guard fails after EXDEV move -> rollback hits WinError 17 and still restores!
+    def failing_guard(_binding: object, _space_root: Path, _card: Path, action: str) -> None:
+        if action == "delete":
+            raise MemDockError(ErrorCode.GUARD_FAILED, "guard rejected delete")
+
+    monkeypatch.setattr("memdock.writer.os.replace", fake_exdev_replace)
+    monkeypatch.setattr("memdock.writer.run_external_guard", failing_guard)
+    cfg = load_config(sandbox_home.memory_home)
+    cfg_with_guard = HubConfig(
+        memory_home=cfg.memory_home,
+        read_only=cfg.read_only,
+        profile=cfg.profile,
+        bindings=tuple(
+            SpaceBinding(
+                workspace=b.workspace,
+                space_id=b.space_id,
+                read_only=b.read_only,
+                allowed_extra_fields=b.allowed_extra_fields,
+                guard_command=("dummy-guard",) if b.space_id == "work" else b.guard_command,
+                guard_timeout_seconds=b.guard_timeout_seconds,
+                storage_mode=b.storage_mode,
+                memory_subdir=b.memory_subdir,
+                preset=b.preset,
+                client=b.client,
+                clients=b.clients,
+            )
+            for b in cfg.bindings
+        ),
+    )
+    writer_guard = MemoryWriter(cfg_with_guard, index, host_approval_verified=True)
+
+    with pytest.raises(MemDockError) as exc_guard:
+        writer_guard.write_card(
+            "work",
+            "delete",
+            card_id=card_id,
+            base_version=created["version"],
+            summary="delete rejected",
+            evidence="test",
+        )
+    assert exc_guard.value.code == ErrorCode.GUARD_FAILED.value
+    assert triggered["count"] == 2
+    assert card_path.is_file()
+    assert card_path.read_bytes() == orig_bytes
+    assert list((sandbox_home.private_dir / "trash").glob("*.md")) == []
+    assert not (sandbox_home.private_dir / "locks" / "FROZEN").exists()
+
+    # Second test: unlink failure after EXDEV copy+replace rolls back dst so no duplicate exists
+    from memdock.writer import _safe_replace_file
+
+    src_file = sandbox_home.spaces["work"] / "L1" / "exdev_src.md"
+    dst_file = sandbox_home.private_dir / "trash" / "exdev_dst.md"
+    dst_file.parent.mkdir(parents=True, exist_ok=True)
+    src_file.write_bytes(b"hello exdev")
+
+    real_unlink = Path.unlink
+
+    def fail_src_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == src_file:
+            raise OSError("simulated unlink failure")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", fail_src_unlink)
+    with pytest.raises(OSError, match="simulated unlink failure"):
+        _safe_replace_file(src_file, dst_file)
+    assert src_file.is_file()
+    assert not dst_file.exists()
+
+    # Third test: normal delete across EXDEV succeeds cleanly
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    deleted = writer.write_card(
+        "work",
+        "delete",
+        card_id=card_id,
+        base_version=created["version"],
+        summary="delete succeeds",
+        evidence="test",
+    )
+    assert deleted["status"] == "deleted"
+    assert not card_path.exists()
+    trash_files = list((sandbox_home.private_dir / "trash").glob("*.md"))
+    assert len(trash_files) == 1
+    assert trash_files[0].read_bytes() == orig_bytes
+
 

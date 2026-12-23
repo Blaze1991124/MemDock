@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import tomllib
 
 from memdock.adapters import ensure_git_exclude
@@ -107,7 +108,7 @@ def test_codex_adapter_writes_and_merges_config_toml_and_verifies(tmp_path: Path
 
     # MemDock server entry present and valid
     srv = parsed["mcp_servers"][server_name]
-    assert srv["command"].lower().endswith(("python.exe", "python"))
+    assert re.fullmatch(r"python(\d+(\.\d+)*)?(\.exe)?", Path(srv["command"]).name.lower())
     assert srv["args"][:2] == ["-m", "memdock.server"]
     assert "--memory-home" in srv["args"]
     assert "--workspace" in srv["args"]
@@ -258,3 +259,58 @@ def test_in_repo_git_exclude_never_ignores_memory_subdir(tmp_path: Path) -> None
 
     ver = verify_bindings(mem_home)
     assert ver == {"aligned": True, "bindings_checked": 1, "issues": []}
+
+
+def test_ensure_git_exclude_incremental_merge_and_multi_client_verify(tmp_path: Path) -> None:
+    mem_home = tmp_path / "MemoryHome"
+    ws = tmp_path / "MultiClientRepo"
+    (ws / ".git" / "info").mkdir(parents=True)
+    exclude_path = ws / ".git" / "info" / "exclude"
+    exclude_path.write_text("# user keep\n*.tmp\n", encoding="utf-8")
+
+    # Incremental merge preserves prior managed patterns without duplicating
+    assert ensure_git_exclude(ws, [".codex/config.toml", ".codex/memdock-rules.md"]) is True
+    assert ensure_git_exclude(ws, [".codex/config.toml", ".cursor/mcp.json"]) is True
+    merged_text = exclude_path.read_text(encoding="utf-8")
+    assert "*.tmp" in merged_text
+    assert merged_text.count("# >>> memdock managed >>>") == 1
+    assert merged_text.count(".codex/config.toml") == 1
+    assert ".codex/memdock-rules.md" in merged_text
+    assert ".cursor/mcp.json" in merged_text
+
+    # Multi-client bind persists clients list, keeps all exclude entries, and verifies every client
+    res = bind_workspace(
+        mem_home,
+        ws,
+        "multi-demo",
+        clients=["codex", "cursor", "antigravity"],
+        read_only=False,
+        write_policy="ask_delete_only",
+        allow_update=True,
+    )
+    assert res["clients"] == ["codex", "cursor", "antigravity"]
+    cfg_parsed = tomllib.loads((mem_home / "config.toml").read_text(encoding="utf-8"))
+    assert cfg_parsed["bindings"][0]["client"] == "codex"
+    assert cfg_parsed["bindings"][0]["clients"] == ["codex", "cursor", "antigravity"]
+
+    exclude_after = exclude_path.read_text(encoding="utf-8")
+    for pattern in (
+        ".codex/config.toml",
+        ".codex/memdock-rules.md",
+        ".cursor/mcp.json",
+        ".cursor/rules/memdock.mdc",
+        ".agents/plugins/memory-hub-multi-demo/",
+    ):
+        assert pattern in exclude_after
+
+    assert verify_bindings(mem_home) == {"aligned": True, "bindings_checked": 1, "issues": []}
+
+    # Tampering a secondary client config must be caught by verify_bindings
+    cursor_mcp = ws / ".cursor" / "mcp.json"
+    orig_cursor = cursor_mcp.read_text(encoding="utf-8")
+    cursor_mcp.write_text('{"mcpServers": {}}', encoding="utf-8")
+    ver_bad = verify_bindings(mem_home)
+    assert ver_bad["aligned"] is False
+    assert any("missing_cursor_server" in item["issue"] for item in ver_bad["issues"])
+    cursor_mcp.write_text(orig_cursor, encoding="utf-8")
+    assert verify_bindings(mem_home)["aligned"] is True

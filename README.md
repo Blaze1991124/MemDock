@@ -44,11 +44,11 @@ MemDock cleanly separates **team Git repositories** from **personal private proj
 
 Paste this into your AI coding agent inside any project workspace:
 
-> Follow `docs/INSTALL_FOR_AGENTS.md` in MemDock to install MemDock (`uv tool install git+https://github.com/<org>/MemDock`) and bind this project with `memdock init --json`, then run `memdock doctor --json` and tell me when to reload MCP.
+> Follow `docs/INSTALL_FOR_AGENTS.md` in MemDock to install MemDock (`uv tool install git+https://github.com/Blaze1991124/MemDock`) and bind this project with `memdock init --json`, then run `memdock doctor --json` and tell me when to reload MCP.
 
 将下面这句话直接发给当前项目里的 AI Agent 即可完成零配置安装与自检：
 
-> 请按 MemDock 仓库的 `docs/INSTALL_FOR_AGENTS.md` 执行安装（`uv tool install git+https://github.com/<org>/MemDock`），在当前项目运行 `memdock init --json` 完成自动绑定，再执行 `memdock doctor --json` 自检并告诉我何时重载 MCP。
+> 请按 MemDock 仓库的 `docs/INSTALL_FOR_AGENTS.md` 执行安装（`uv tool install git+https://github.com/Blaze1991124/MemDock`），在当前项目运行 `memdock init --json` 完成自动绑定，再执行 `memdock doctor --json` 自检并告诉我何时重载 MCP。
 
 ### 1. Install / 手动安装
 
@@ -56,7 +56,7 @@ Requires **Python 3.11+** and [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
 # Recommended: persistent tool install (no git clone needed)
-uv tool install git+https://github.com/<org>/MemDock
+uv tool install git+https://github.com/Blaze1991124/MemDock
 
 # Zero-config bind in your project root (auto-detects Git root, space_id, and MCP client)
 memdock init --dry-run --json
@@ -66,7 +66,7 @@ memdock init --json
 Or install from a local clone for development:
 
 ```bash
-git clone https://github.com/<org>/MemDock.git
+git clone https://github.com/Blaze1991124/MemDock.git
 cd MemDock
 uv sync
 ```

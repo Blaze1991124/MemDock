@@ -8,9 +8,11 @@ import ctypes
 from datetime import date, datetime, timezone
 import json
 import os
+import errno
 from pathlib import Path
 import re
 import secrets
+import shutil
 import time
 from typing import Any
 
@@ -87,6 +89,41 @@ def _write_bytes_fsync(path: Path, data: bytes) -> None:
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def _is_cross_device_error(exc: OSError) -> bool:
+    return exc.errno == errno.EXDEV or getattr(exc, "winerror", None) == 17
+
+
+def _safe_replace_file(src: Path, dst: Path) -> None:
+    """Move src to dst via os.replace, falling back to copy+fsync+replace+unlink on cross-device errors."""
+    try:
+        os.replace(src, dst)
+        return
+    except OSError as exc:
+        if not _is_cross_device_error(exc):
+            raise
+
+    dst_existed = dst.exists()
+    tmp_path = dst.parent / f".memdock_tmp_{secrets.token_hex(8)}.tmp"
+    dst_placed = False
+    try:
+        with open(src, "rb") as src_fh, open(tmp_path, "wb") as dst_fh:
+            shutil.copyfileobj(src_fh, dst_fh)
+            dst_fh.flush()
+            os.fsync(dst_fh.fileno())
+        with suppress(OSError):
+            shutil.copystat(src, tmp_path)
+        os.replace(tmp_path, dst)
+        dst_placed = True
+        src.unlink()
+    except Exception:
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        if dst_placed and not dst_existed:
+            with suppress(OSError):
+                dst.unlink(missing_ok=True)
+        raise
 
 
 def _atomic_write_bytes(target_path: Path, data: bytes) -> None:
@@ -887,7 +924,7 @@ class MemoryWriter:
         try:
             _write_bytes_fsync(backup_path, orig_bytes)
             _write_bytes_fsync(meta_path, meta_bytes)
-            os.replace(card.file_path, trash_path)
+            _safe_replace_file(card.file_path, trash_path)
         except OSError as exc:
             with suppress(OSError):
                 meta_path.unlink(missing_ok=True)
@@ -901,7 +938,7 @@ class MemoryWriter:
                 run_external_guard(binding, space_root, trash_path, "delete")
             except Exception:
                 try:
-                    os.replace(trash_path, card.file_path)
+                    _safe_replace_file(trash_path, card.file_path)
                     with suppress(OSError):
                         meta_path.unlink(missing_ok=True)
                 except Exception as rb_exc:

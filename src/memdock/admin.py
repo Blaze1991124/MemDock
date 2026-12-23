@@ -226,11 +226,7 @@ def doctor(memory_home: Path) -> dict[str, Any]:
     )
 
     backups_dir = mem_home / "private" / "backups"
-    backup_count = (
-        sum(1 for p in backups_dir.glob("*.md") if p.is_file() and not p.is_symlink())
-        if backups_dir.is_dir()
-        else 0
-    )
+    backup_count = len(_iter_backup_files(backups_dir))
 
     if config_valid:
         try:
@@ -420,37 +416,50 @@ def restore_trash(
     }
 
 
+def _iter_backup_files(backups_dir: Path) -> list[tuple[str, Path]]:
+    """Collect card `.md` backups in `private/backups/` and `.md`/`.toml` files in `config/`."""
+    if not backups_dir.is_dir():
+        return []
+    found: list[tuple[str, Path]] = []
+    scan_specs = (
+        ("", backups_dir, ("*.md",)),
+        ("config/", backups_dir / "config", ("*.md", "*.toml")),
+    )
+    for prefix, directory, patterns in scan_specs:
+        if not directory.is_dir():
+            continue
+        for pattern in patterns:
+            for path in directory.glob(pattern):
+                if not path.is_file() or path.is_symlink():
+                    continue
+                found.append((f"{prefix}{path.name}", path))
+    return found
+
+
 def list_backups(memory_home: Path) -> list[dict[str, Any]]:
-    """List `.md` backups in `private/backups/` (and `private/backups/config/`) newest-first."""
+    """List card `.md` backups in `private/backups/` and `.md`/`.toml` backups in `config/` newest-first."""
     mem_home = canonical_path(memory_home)
     backups_dir = mem_home / "private" / "backups"
     if not backups_dir.is_dir():
         return []
 
     rows: list[tuple[tuple[int, str], dict[str, Any]]] = []
-    scan_dirs = [("", backups_dir), ("config/", backups_dir / "config")]
-    for prefix, directory in scan_dirs:
-        if not directory.is_dir():
+    for rel_name, file_path in _iter_backup_files(backups_dir):
+        try:
+            st = file_path.stat()
+        except OSError:
             continue
-        for md_path in directory.glob("*.md"):
-            if not md_path.is_file() or md_path.is_symlink():
-                continue
-            try:
-                st = md_path.stat()
-            except OSError:
-                continue
-            rel_name = f"{prefix}{md_path.name}"
-            mtime_iso = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
-            rows.append(
-                (
-                    (st.st_mtime_ns, rel_name),
-                    {
-                        "filename": rel_name,
-                        "size_bytes": st.st_size,
-                        "mtime": mtime_iso,
-                    },
-                )
+        mtime_iso = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+        rows.append(
+            (
+                (st.st_mtime_ns, rel_name),
+                {
+                    "filename": rel_name,
+                    "size_bytes": st.st_size,
+                    "mtime": mtime_iso,
+                },
             )
+        )
 
     rows.sort(key=lambda pair: pair[0], reverse=True)
     return [entry for _, entry in rows]
@@ -577,12 +586,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_bkp = sub.add_parser("backups", help="Inspect or restore pre-write backups in private/backups/.")
     bkp_sub = p_bkp.add_subparsers(dest="backups_command", required=True)
-    p_b_list = bkp_sub.add_parser("list", help="List .md backup files newest-first.")
+    p_b_list = bkp_sub.add_parser(
+        "list",
+        help="List card .md backups and config/ (.md/.toml) backups newest-first.",
+    )
     p_b_list.add_argument("--memory-home", default=None, type=Path)
     p_b_list.add_argument("--json", action="store_true")
-    p_b_res = bkp_sub.add_parser("restore", help="Restore a backup file to a target space/path.")
+    p_b_res = bkp_sub.add_parser(
+        "restore",
+        help="Restore a card .md backup file to a target space/path (config/*.toml is read-only listing).",
+    )
     p_b_res.add_argument("--memory-home", default=None, type=Path)
-    p_b_res.add_argument("--file", required=True, help="Single-segment .md filename in private/backups/.")
+    p_b_res.add_argument(
+        "--file",
+        required=True,
+        help="Single-segment card .md filename in private/backups/ (config/*.toml is not restorable here).",
+    )
     p_b_res.add_argument("--space-id", required=True)
     p_b_res.add_argument("--rel-path", required=True)
     p_b_res.add_argument("--force", action="store_true", help="Overwrite existing target after backup.")

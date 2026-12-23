@@ -16,7 +16,7 @@ This document is a deterministic runbook for AI agents (Antigravity, Codex CLI, 
 Run:
 
 ```bash
-python --version
+python --version   # or python3 --version on Linux/macOS
 uv --version
 ```
 
@@ -28,7 +28,7 @@ uv --version
 Run:
 
 ```bash
-uv tool install git+https://github.com/<org>/MemDock
+uv tool install git+https://github.com/Blaze1991124/MemDock
 ```
 
 - If already installed, upgrade with `uv tool upgrade memdock`.

@@ -1,6 +1,6 @@
 # MemDock V1.6 设计稿：密钥护栏、工具标注、行号溯源、隐私块、Agent 引导与零配置安装
 
-- 状态：已确认，进入实施
+- 状态：历史设计稿（已于 `0.3.0` 实施落地；当前操作手册与开发规范请见 `docs/MANUAL.md` 与根目录 `AGENTS.md`）
 - 基线：V1.5 / 包版本 0.2.0 / 116 项 pytest 全通过
 - 目标版本：0.3.0
 - 参考实践：basic-memory（ToolAnnotations）、mnemos（exclude_secrets、行号溯源）、claude-mem（`<private>` 标签）、sqlite-graph-memory（1-hop 关联）
@@ -321,7 +321,7 @@ comments, Git commit messages, or external deliverables.
 推荐（无需克隆仓库）：
 
 ```bash
-uv tool install git+https://github.com/<org>/MemDock
+uv tool install git+https://github.com/Blaze1991124/MemDock
 memdock init --json
 ```
 
@@ -387,7 +387,7 @@ memdock init --json
 面向 Agent 的确定性安装脚本式文档，结构固定：
 
 1. **前置检查**：`python --version`（≥ 3.11）、`uv --version`；缺失时**先征得用户同意**再按 uv 官方文档安装，不自行下载执行脚本。
-2. **安装**：`uv tool install git+https://github.com/<org>/MemDock`（已安装则 `uv tool upgrade memdock`）。
+2. **安装**：`uv tool install git+https://github.com/Blaze1991124/MemDock`（已安装则 `uv tool upgrade memdock`）。
 3. **预览**：在目标项目根目录执行 `memdock init --dry-run --json`。
 4. **绑定**：`memdock init --json`；若返回 `needs_client`，询问用户使用的客户端后带 `--client` 重试。
 5. **仅在用户明确要求时**才询问的选项：`--storage in-repo`（卡片随仓库提交）、`--preset`、`--read-only true`。
@@ -503,4 +503,4 @@ README 顶部新增 “Install with your AI agent / 让 Agent 帮你安装” �
 4. 本设计稿随仓库保存于 `docs/superpowers/specs/`。
 5. 无客户端信号时以退出码 3 + `needs_client` 交由 Agent 询问。
 6. `--link-rules` 默认关闭。
-7. 仓库地址在发布前保持 `<org>` 占位。
+7. 仓库地址在发布前曾使用占位符，现已替换为 `https://github.com/Blaze1991124/MemDock`。

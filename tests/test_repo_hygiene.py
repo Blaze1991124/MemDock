@@ -2,11 +2,47 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import re
+from urllib.parse import unquote
+
+from memdock.secret_scan import format_findings, scan_text
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 THIS_FILE = Path(__file__).resolve()
+
+_WIN_USER_PATH_RE = re.compile(
+    r"(?<![A-Za-z])[A-Za-z]:[/\\]Users[/\\]([^/\\<>:\"'\s]+)",
+    re.IGNORECASE,
+)
+_POSIX_USER_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9._-])/(?:Users|home)/([^/\\<>:\"'\s]+)",
+)
+_ALLOWED_PLACEHOLDER_USERS = frozenset(
+    {
+        "alice",
+        "alice smith",
+        "bob",
+        "charlie",
+        "demo",
+        "example",
+        "name",
+        "placeholder",
+        "runner",
+        "test",
+        "user",
+        "username",
+        "you",
+        "your",
+        "your-name",
+        "your_name",
+        "your-user",
+        "your_user",
+        "yourname",
+    }
+)
 
 
 def _read_utf8_no_bom(path: Path) -> str:
@@ -29,10 +65,21 @@ def _iter_public_files() -> list[Path]:
             if path.resolve() == THIS_FILE:
                 continue
             targets.append(path)
-    readme = REPO_ROOT / "README.md"
-    if readme.is_file():
-        targets.append(readme)
+    for root_doc in ("README.md", "AGENTS.md"):
+        doc_path = REPO_ROOT / root_doc
+        if doc_path.is_file():
+            targets.append(doc_path)
     return targets
+
+
+def _extra_forbidden_patterns() -> list[str]:
+    raw = os.environ.get("MEMDOCK_HYGIENE_EXTRA_PATTERNS", "")
+    patterns: list[str] = []
+    for token in re.split(r"[,\r\n]+", raw):
+        cleaned = token.strip().lower()
+        if cleaned:
+            patterns.append(cleaned)
+    return patterns
 
 
 def test_oss_files_exist_and_valid() -> None:
@@ -58,28 +105,32 @@ def test_oss_files_exist_and_valid() -> None:
         assert required in ci_text, f"Missing '{required}' in .github/workflows/ci.yml"
 
 
-def test_no_personal_paths_or_private_names_in_public_files() -> None:
-    """Public source, template, test, CI, and README files contain zero personal paths or private names."""
-    personal_user = "156" + "80"
-    forbidden_exact = (
-        personal_user,
-        f"C:\\Users\\{personal_user}",
-        f"C:/Users/{personal_user}",
-    )
-    forbidden_case_insensitive = (
-        "blaze" + "brain",
-    )
-
+def test_no_personal_paths_or_credentials_in_public_files() -> None:
+    """Public files contain no non-placeholder user paths, credentials, or local extra patterns."""
+    extra_patterns = _extra_forbidden_patterns()
     offenders: list[str] = []
+
     for path in _iter_public_files():
         text = _read_utf8_no_bom(path)
         rel = path.relative_to(REPO_ROOT).as_posix()
-        for token in forbidden_exact:
-            if token in text:
-                offenders.append(f"{rel}: contains forbidden token '{token}'")
-        lowered = text.lower()
-        for token in forbidden_case_insensitive:
-            if token in lowered:
-                offenders.append(f"{rel}: contains forbidden private name '{token}'")
+
+        for pattern, label in (
+            (_WIN_USER_PATH_RE, "windows user path"),
+            (_POSIX_USER_PATH_RE, "posix user path"),
+        ):
+            for match in pattern.finditer(text):
+                username = unquote(match.group(1)).strip().lower()
+                if username not in _ALLOWED_PLACEHOLDER_USERS:
+                    offenders.append(f"{rel}: contains non-placeholder {label}")
+
+        findings = scan_text(text)
+        if findings:
+            offenders.append(f"{rel}: potential credential ({format_findings(findings)})")
+
+        if extra_patterns:
+            lowered = text.lower()
+            for token in extra_patterns:
+                if token in lowered:
+                    offenders.append(f"{rel}: matched MEMDOCK_HYGIENE_EXTRA_PATTERNS entry")
 
     assert not offenders, "Sanitization violations found:\n" + "\n".join(offenders)

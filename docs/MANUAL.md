@@ -1,6 +1,6 @@
-# MemDock 操作手册（V1.5 开源通用版）
+# MemDock 操作手册（V1.6 开源通用版）
 
-本手册说明 `MemDock` V1.5 的统一 CLI（`memdock`）、双存储模式（`external` / `in_repo`）、私密判断防外泄护栏（`visibility`）、内置空间预设包（Space Presets）、多客户端接入适配器（`antigravity`、`codex`、`claude-desktop`、`claude-code`、`cursor`、`generic`）、Markdown / Obsidian 笔记导入，以及离线运维恢复命令（`doctor` / `trash` / `backups` / `unlock` / `unfreeze`）。
+本手册说明 `MemDock` V1.6（包版本 `0.3.0`）的统一 CLI（`memdock`）、双存储模式（`external` / `in_repo`）、写入前密钥扫描护栏（`SECRET_DETECTED`）、私密判断与段落级隐私块防外泄护栏（`visibility` / `<private>`）、章节行号溯源与 `ToolAnnotations`、内置空间预设包（Space Presets）、多客户端接入适配器（`antigravity`、`codex`、`claude-desktop`、`claude-code`、`cursor`、`generic`）、Markdown / Obsidian 笔记导入，以及离线运维恢复命令（`doctor` / `trash` / `backups` / `unlock` / `unfreeze`）。
 
 > **核心安全边界**：
 > 1. 所有运行期状态（`private/locks/`、`private/backups/`、`private/trash/`）与跨项目顶层画像（`user/profile.md`）始终存放在外部 `<MEMORY_HOME>`（默认 `~/.memdock`），绝不写入项目 Git 仓。
@@ -32,11 +32,11 @@ uv run memdock bench --card-count 154 --repeats 40 --json
 
 ### 1.2 统一 `memdock` 子命令总览
 
-所有 V1.3 独立脚本（`memdock-server`、`memdock-bind`、`memdock-admin`、`memdock-migrate`、`memdock-bench`）保持 100% 向后兼容；V1.5 新增统一入口 `memdock`：
+所有 V1.3 独立脚本（`memdock-server`、`memdock-bind`、`memdock-admin`、`memdock-migrate`、`memdock-bench`）保持 100% 向后兼容；V1.5 起提供统一入口 `memdock`：
 
 | 子命令 | 用途 |
 | --- | --- |
-| `memdock init` | 60 秒开箱初始化工作区绑定（默认 `--client generic --storage external --preset general --read-only false --write-policy ask_delete_only`） |
+| `memdock init` | 60 秒零配置初始化工作区绑定（自动解析 Git 根目录、`space_id` 与工作区客户端标记；未检测到客户端时返回退出码 `3` 与 `needs_client`；默认 `--storage external --preset general --read-only false --write-policy ask_delete_only`；支持 `--dry-run`、`--link-rules`、`--allow-ephemeral`） |
 | `memdock bind` | 兼容 V1.3 保守默认的工作区绑定（默认 `--client antigravity --read-only true`） |
 | `memdock curate` | 生成专用 `profile_curation` 画像整理工作区配置（不改 `config.toml`） |
 | `memdock verify` | 校验所有已绑定工作区的配置与客户端对齐状态 |
@@ -44,7 +44,7 @@ uv run memdock bench --card-count 154 --repeats 40 --json
 | `memdock trash list\|restore` | 查看与恢复 `private/trash/` 中软删除的卡片 |
 | `memdock backups list\|restore` | 查看与恢复 `private/backups/` 中的写前快照 |
 | `memdock unlock` / `memdock unfreeze` | 清理死亡 PID 残留锁 / 人工核验后解除 `FROZEN` 冻结哨兵 |
-| `memdock import` | 从 `markdown`、`obsidian` 或 `legacy` 目录导入卡片（源目录严格只读） |
+| `memdock import` | 从 `markdown`、`obsidian` 或 `legacy` 目录导入卡片（源目录严格只读；默认跳过疑似凭据文件，支持 `--allow-secrets` 逃生阀） |
 | `memdock serve` | 启动 MCP stdio 服务（自动兼容 `PYTHONUTF8=1`） |
 | `memdock bench` | 运行合成沙箱扫盘与检索性能基准 |
 
@@ -83,9 +83,9 @@ client = "codex"
 
 ### 2.1 双模式目录布局与安全不变量
 
-- **`external`（默认）**：卡片位于 `<MEMORY_HOME>/spaces/<space_id>/{L0,L1,L2}/`。在 Git 仓库中自动以幂等区块 `# >>> memdock managed >>>` 写入 `<gitdir>/info/exclude`（兼容标准 `.git/` 与 Git worktree 的 `.git` 指针文件），**绝不修改**团队共享 `.gitignore`。
+- **`external`（默认）**：卡片位于 `<MEMORY_HOME>/spaces/<space_id>/{L0,L1,L2}/`。在 Git 仓库中自动以幂等区块 `# >>> memdock managed >>>` 在 `<gitdir>/info/exclude` 中**增量合并**忽略条目（兼容标准 `.git/`、Git worktree 的 `.git` 指针文件以及多客户端绑定），**绝不修改**团队共享 `.gitignore`。
 - **`in_repo`（可选）**：卡片位于 `<workspace>/<memory_subdir>/`（默认 `.memdock`），随个人私有项目一起同步；强校验禁止指向工作区根目录自身（`.`）、禁止路径逃逸（`..` 或符号链接逃逸）、禁止位于 `.git/` 内、禁止与其它空间的 `space_root` 重叠或互为父子目录、禁止与 `memory_home/private` 或 `memory_home/user` 重叠。`.git/info/exclude` 仅忽略本机客户端配置文件，**绝不**忽略 `memory_subdir`。
-- **共享空间规则**：多个工作区绑定同一 `external` `space_id` 时，要求 `storage_mode`、`space_root`、`preset`、`read_only`、`allowed_extra_fields`、`guard_command` 全部一致；`client` 允许不同（例如同一空间分别用 `antigravity` 与 `codex` 接入）。`in_repo` 空间禁止被不同工作区共享。
+- **共享空间与多客户端规则**：多个工作区绑定同一 `external` `space_id` 时，要求 `storage_mode`、`space_root`、`preset`、`read_only`、`allowed_extra_fields`、`guard_command` 全部一致；`client` / `clients` 允许不同（例如同一空间分别用 `antigravity` 与 `codex` 接入）。同一工作区绑定多个客户端时，`config.toml` 会额外持久化可选 `clients = [...]` 列表（单客户端仍兼容仅写 `client`），`memdock verify` 与 `memdock doctor` 会校验全部已绑定客户端。`in_repo` 空间禁止被不同工作区共享。
 
 ### 2.2 双闸只读保护与外部守卫契约
 
@@ -94,11 +94,13 @@ client = "codex"
 
 ---
 
-## 3. 私密判断防外泄护栏（`visibility`）
+## 3. 安全护栏、溯源与 MCP 协议契约（V1.6）
 
-- 卡片支持受管字段 `visibility`，有效值为 `"private"`（默认）或 `"shareable"`（非法值拒绝返回 `INVALID_ARGUMENT`）。
-- `mem_read` 返回体包含 `"visibility"` 字段，并在 `DATA_BOUNDARY_NOTICE` 中明确声明：当 `visibility` 为 `private` 时属于个人私有记忆与独有判断，仅供当前用户决策参考，未经用户明确点名批准，严禁写入团队共享文档、代码注释、Git Commit Message 或对外交付物。
-- `mem_index` 维持既有 8 键 `IndexEntry` 契约不变；`profile_hint` 策展不受 `visibility` 阻断，确保与 V1.3 存量卡片 100% 兼容。
+- **私密判断防外泄护栏（`visibility`）**：卡片支持受管字段 `visibility`，有效值为 `"private"`（默认）或 `"shareable"`（非法值拒绝返回 `INVALID_ARGUMENT`）。`mem_read` 返回体包含 `"visibility"` 字段并在 `DATA_BOUNDARY_NOTICE` 中明确声明私密边界；`mem_index` 维持既有 8 键 `IndexEntry` 契约不变，`profile_hint` 策展不受 `visibility` 阻断。
+- **段落级 `<private>...</private>` 隐私块**：支持嵌套、未闭合 Fail-Closed、围栏代码块忽略；`mem_read` 返回顶层与分章节 `has_private_blocks` 及 `private_line_ranges`；`mem_index` snippet 对 `<private>` 内容与存量凭据自动执行 `[redacted]` 脱敏。
+- **纯标准库写入前密钥扫描（`SECRET_DETECTED`）**：覆盖 AWS / GitHub / GitLab / Anthropic / OpenAI / Google / Slack / Stripe Live / PEM / Bearer & Basic / DB URI 11 类高置信度规则（带占位符防误报）。`mem_write` 与画像写入在落盘前 Fail-Closed 拒绝且零原文回显（代码块与 `<private>` 块内照常扫描，`delete` 放行）。`memdock import` 默认跳过命中文件并输出 `[WARN]`，显式传入 `--allow-secrets` 可放行。
+- **标准 MCP `ToolAnnotations` 与握手 `instructions`**：`mem_index` / `mem_read` 标注只读幂等，`mem_write` 标注非只读且破坏性；服务端在握手阶段下发路径无关的 `instructions`，`mem_write.changes` 提供结构化自描述 schema 与可纠错报错。
+- **正文相对章节行号与 1-hop 关联**：`mem_read` 在 `outline` / `section` / `full` 模式返回 1-based 正文相对 `start_line` / `end_line` 与 `line_count`（空正文为 `0/0`），并复用既有 `same_space_refs`。
 
 ---
 
@@ -126,11 +128,17 @@ client = "codex"
 | `claude-code` | 幂等合并 `<ws>/.mcp.json`，生成 `<ws>/.memdock-rules.md` | 排除 `.mcp.json` 与 `.memdock-rules.md` | 校验 `.mcp.json` 服务名与参数一致性 |
 | `cursor` | 幂等合并 `<ws>/.cursor/mcp.json`，生成 `<ws>/.cursor/rules/memdock.mdc` | 排除 `.cursor/mcp.json` 与 `.cursor/rules/memdock.mdc` | 校验 `.cursor/mcp.json` 服务名与参数一致性 |
 | `claude-desktop` | 输出标准 `mcpServers` JSON 片段（可加 `--output` 写文件，绝不覆盖全局配置） | 无需工作区落盘 | 校验 `config.toml`、`space_root` 与全局唯一服务名 |
-| `generic`（`init` 默认） | 输出标准 MCP `stdio` JSON 片段与通用规则（零项目目录落盘） | 无需工作区落盘 | 校验 `config.toml`、`space_root` 与全局唯一服务名 |
+| `generic` | 输出标准 MCP `stdio` JSON 片段与通用规则（零项目目录落盘） | 无需工作区落盘 | 校验 `config.toml`、`space_root` 与全局唯一服务名 |
+
+> **自动客户端检测与退出码**：运行 `memdock init`（未传 `--client` 或传 `--client auto`）时，依次读取 `MEMDOCK_CLIENT` 环境变量、检测工作区标记（`.agents/`、`.codex/`、`.cursor/`、`.mcp.json`、`CLAUDE.md`）；若仍未检测到客户端，返回退出码 **`3`** 与 `"status": "needs_client"` JSON（仅当显式同时传入 `--workspace` 与 `--space-id` 时保留旧兼容默认 `generic`）。重复运行相同参数的 `memdock init` 会幂等返回 `"status": "already_bound"`（退出码 `0`）；从临时 `uvx`/缓存 Python 环境运行默认被拒绝，可传 `--allow-ephemeral` 覆盖。
 
 ### 5.1 常用初始化命令示例
 
 ```bash
+# 零配置自动检测绑定（推荐；自动识别 Git 根目录、space_id 与客户端标记）
+memdock init --dry-run --json
+memdock init --json
+
 # Antigravity（团队仓 external 模式 + work-projects 预设）
 uv run memdock init \
   --workspace /path/to/team-repo \
@@ -208,7 +216,7 @@ uv run memdock verify --json
 uv run memdock trash list --json
 uv run memdock trash restore --file "<TRASH_MD_NAME>" --json
 
-# 4) 查看与恢复写前备份（覆盖既有文件须显式加 --force）
+# 4) 查看与恢复写前备份（list 同时列出卡片 *.md 与 config/ 下 *.md、*.toml；restore 仅支持单段卡片 *.md 且覆盖须加 --force）
 uv run memdock backups list --json
 uv run memdock backups restore \
   --file "<BACKUP_MD_NAME>" \

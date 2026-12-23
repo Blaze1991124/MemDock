@@ -31,7 +31,7 @@ def _samples() -> dict[str, str]:
         "stripe_live_key": "sk_live_" + ("1a2B3c4D5e6F7g8H9i0J1k2L"),
         "http_auth_credential": "Bearer " + ("eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ912345"),
         "http_auth_basic": "Basic " + basic_raw,
-        "db_uri_password": "postgresql://appuser:R3alS3cret!9@db.internal:5432/prod",
+        "db_uri_password": "postgresql://appuser:" + "R3alS3cret!9" + "@db.internal:5432/prod",
         "private_key_block": (
             "-----BEGIN RSA " + "PRIVATE KEY-----\n"
             f"{pem_body}\n"

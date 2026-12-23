@@ -96,6 +96,16 @@ def _render_config_toml(
         if client != "antigravity":
             lines.append(f"client = {_toml_str(client)}")
 
+        raw_clients = b.get("clients")
+        if isinstance(raw_clients, list):
+            deduped_clients: list[str] = []
+            for item in raw_clients:
+                tok = str(item)
+                if tok and tok not in deduped_clients:
+                    deduped_clients.append(tok)
+            if len(deduped_clients) > 1:
+                lines.append(f"clients = {_toml_str_list(deduped_clients)}")
+
         if b.get("allowed_extra_fields"):
             lines.append(
                 f"allowed_extra_fields = {_toml_str_list([str(x) for x in b['allowed_extra_fields']])}"
@@ -214,6 +224,7 @@ def bind_workspace(
     memory_subdir: str | None = None,
     preset: str = "general",
     client: str = "antigravity",
+    clients: list[str] | None = None,
     git_exclude: bool | None = None,
     with_l0_guard: bool = False,
     output_path: Path | None = None,
@@ -236,11 +247,29 @@ def bind_workspace(
             ErrorCode.INVALID_ARGUMENT,
             "memory_subdir is only valid when storage_mode is 'in_repo'.",
         )
-    if client not in VALID_CLIENTS:
-        raise MemDockError(
-            ErrorCode.INVALID_ARGUMENT,
-            f"Invalid client '{client}'. Expected one of: {', '.join(sorted(VALID_CLIENTS))}.",
-        )
+    if clients is None:
+        if client not in VALID_CLIENTS:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                f"Invalid client '{client}'. Expected one of: {', '.join(sorted(VALID_CLIENTS))}.",
+            )
+        eff_clients = [client]
+    else:
+        eff_clients = []
+        for raw_c in clients:
+            if not isinstance(raw_c, str) or raw_c not in VALID_CLIENTS:
+                raise MemDockError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    f"Invalid client '{raw_c}'. Expected one of: {', '.join(sorted(VALID_CLIENTS))}.",
+                )
+            if raw_c not in eff_clients:
+                eff_clients.append(raw_c)
+        if not eff_clients:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                f"Client list cannot be empty. Expected one of: {', '.join(sorted(VALID_CLIENTS))}.",
+            )
+        client = eff_clients[0]
     preset_obj = get_preset(preset)
 
     if not workspace.is_dir():
@@ -327,6 +356,8 @@ def bind_workspace(
         "preset": preset_obj.name,
         "client": client,
     }
+    if len(eff_clients) > 1:
+        new_binding["clients"] = list(eff_clients)
     if eff_memory_subdir is not None:
         new_binding["memory_subdir"] = eff_memory_subdir
 
@@ -392,31 +423,51 @@ def bind_workspace(
         for layer in ("L0", "L1", "L2"):
             (space_root / layer).mkdir(parents=True, exist_ok=True)
 
-    eff_git_exclude = (
-        git_exclude
-        if git_exclude is not None
-        else (norm_storage == "external" or client in {"antigravity", "codex", "claude-code", "cursor"})
-    )
-
-    adapter_result = apply_client_adapter(
-        client=client,
-        workspace=ws_canon,
-        memory_home=mem_home_canon,
-        space_id=space_id,
-        server_name=server_name,
-        write_policy=write_policy,
-        read_only=read_only,
-        storage_mode=norm_storage,
-        memory_subdir=eff_memory_subdir,
-        preset=preset_obj,
-        git_exclude=eff_git_exclude,
-        python_exe=python_exe,
-        output_path=output_path,
-    )
+    all_files_written: list[Path] = []
+    all_notes: list[str] = []
+    any_git_exclude = False
+    first_snippet: str | None = None
+    output_used = False
+    for target_client in eff_clients:
+        eff_git_exclude = (
+            git_exclude
+            if git_exclude is not None
+            else (
+                norm_storage == "external"
+                or target_client in {"antigravity", "codex", "claude-code", "cursor"}
+            )
+        )
+        target_output = None
+        if output_path is not None and not output_used and (
+            target_client == client or target_client in {"claude-desktop", "generic"}
+        ):
+            target_output = output_path
+            output_used = True
+        c_result = apply_client_adapter(
+            client=target_client,
+            workspace=ws_canon,
+            memory_home=mem_home_canon,
+            space_id=space_id,
+            server_name=default_server_name(space_id, target_client),
+            write_policy=write_policy,
+            read_only=read_only,
+            storage_mode=norm_storage,
+            memory_subdir=eff_memory_subdir,
+            preset=preset_obj,
+            git_exclude=eff_git_exclude,
+            python_exe=python_exe,
+            output_path=target_output,
+        )
+        all_files_written.extend(c_result.files_written)
+        all_notes.extend(c_result.notes)
+        if c_result.git_exclude_updated:
+            any_git_exclude = True
+        if first_snippet is None and c_result.snippet is not None:
+            first_snippet = c_result.snippet
 
     plugin_dir_str = (
         str(ws_canon / ".agents" / "plugins" / plugin_name)
-        if client == "antigravity"
+        if "antigravity" in eff_clients
         else None
     )
 
@@ -428,17 +479,18 @@ def bind_workspace(
         "storage_mode": norm_storage,
         "memory_subdir": eff_memory_subdir,
         "preset": preset_obj.name,
-        "client": adapter_result.client,
+        "client": client,
+        "clients": list(eff_clients),
         "plugin_name": plugin_name,
-        "server_name": adapter_result.server_name,
+        "server_name": server_name,
         "read_only": read_only,
         "global_read_only": global_read_only,
         "write_policy": write_policy,
         "plugin_dir": plugin_dir_str,
-        "git_exclude_updated": adapter_result.git_exclude_updated,
-        "snippet": adapter_result.snippet,
-        "notes": list(adapter_result.notes),
-        "files_written": [str(p) for p in adapter_result.files_written],
+        "git_exclude_updated": any_git_exclude,
+        "snippet": first_snippet,
+        "notes": all_notes,
+        "files_written": [str(p) for p in all_files_written],
     }
 
 
@@ -591,28 +643,31 @@ def verify_bindings(memory_home: Path, repo_root: Path | None = None) -> dict[st
             issues.append({"space_id": space_id, "issue": "workspace_missing"})
             continue
 
-        expected_server = default_server_name(space_id, binding.client)
-        if expected_server in seen_servers and seen_servers[expected_server] != space_id:
-            issues.append(
-                {"space_id": space_id, "issue": f"duplicate_server_name:{expected_server}"}
-            )
-        seen_servers[expected_server] = space_id
-
-        if binding.client == "antigravity":
-            expected_plugin = f"memory-hub-{space_id.lower()}"
-            if expected_plugin in seen_plugins and seen_plugins[expected_plugin] != space_id:
+        binding_clients = binding.clients or (binding.client,)
+        for client_name in binding_clients:
+            expected_server = default_server_name(space_id, client_name)
+            if expected_server in seen_servers and seen_servers[expected_server] != space_id:
                 issues.append(
-                    {"space_id": space_id, "issue": f"duplicate_plugin_name:{expected_plugin}"}
+                    {"space_id": space_id, "issue": f"duplicate_server_name:{expected_server}"}
                 )
-            seen_plugins[expected_plugin] = space_id
+            seen_servers[expected_server] = space_id
 
-        client_issues = verify_client_alignment(
-            binding=binding,
-            memory_home=mem_home_canon,
-            server_name=expected_server,
-        )
-        for issue in client_issues:
-            issues.append({"space_id": space_id, "issue": issue})
+            if client_name == "antigravity":
+                expected_plugin = f"memory-hub-{space_id.lower()}"
+                if expected_plugin in seen_plugins and seen_plugins[expected_plugin] != space_id:
+                    issues.append(
+                        {"space_id": space_id, "issue": f"duplicate_plugin_name:{expected_plugin}"}
+                    )
+                seen_plugins[expected_plugin] = space_id
+
+            client_issues = verify_client_alignment(
+                binding=binding,
+                memory_home=mem_home_canon,
+                server_name=expected_server,
+                client=client_name,
+            )
+            for issue in client_issues:
+                issues.append({"space_id": space_id, "issue": issue})
 
     return {
         "aligned": len(issues) == 0,

@@ -148,7 +148,7 @@ def _resolve_git_common_dir(workspace: Path) -> Path | None:
     return git_dir
 
 
-def ensure_git_exclude(workspace: Path, patterns: list[str]) -> bool:
+def ensure_git_exclude(workspace: Path, patterns: list[str], *, merge: bool = True) -> bool:
     """Idempotently manage MemDock ignore entries in .git/info/exclude without touching .gitignore."""
     clean_patterns: list[str] = []
     seen: set[str] = set()
@@ -171,8 +171,6 @@ def ensure_git_exclude(workspace: Path, patterns: list[str]) -> bool:
     if exclude_path.is_file():
         existing = exclude_path.read_text(encoding="utf-8")
 
-    managed_block = "\n".join([_MANAGED_START, *clean_patterns, _MANAGED_END])
-
     lines = existing.splitlines()
     start_idx: int | None = None
     end_idx: int | None = None
@@ -182,6 +180,19 @@ def ensure_git_exclude(workspace: Path, patterns: list[str]) -> bool:
         elif line.strip() == _MANAGED_END and start_idx is not None:
             end_idx = idx
             break
+
+    final_patterns = list(clean_patterns)
+    if merge and start_idx is not None and end_idx is not None:
+        merged: list[str] = []
+        merged_seen: set[str] = set()
+        for line in (*lines[start_idx + 1 : end_idx], *clean_patterns):
+            stripped = line.strip()
+            if stripped and stripped not in merged_seen:
+                merged_seen.add(stripped)
+                merged.append(stripped)
+        final_patterns = merged
+
+    managed_block = "\n".join([_MANAGED_START, *final_patterns, _MANAGED_END])
 
     if start_idx is not None and end_idx is not None:
         new_lines = [*lines[:start_idx], *managed_block.splitlines(), *lines[end_idx + 1 :]]
@@ -193,7 +204,8 @@ def ensure_git_exclude(workspace: Path, patterns: list[str]) -> bool:
         else:
             updated = f"{managed_block}\n"
 
-    _atomic_write_text(exclude_path, updated)
+    if updated != existing:
+        _atomic_write_text(exclude_path, updated)
     return True
 
 
@@ -744,12 +756,13 @@ def verify_client_alignment(
     binding: SpaceBinding,
     memory_home: Path,
     server_name: str,
+    client: str | None = None,
 ) -> list[str]:
     """Verify per-client workspace config alignment for a single binding."""
     ws_path = binding.workspace
     mem_home_canon = canonical_path(memory_home)
     space_id = binding.space_id
-    client = binding.client
+    client = client if client is not None else binding.client
 
     if client in {"claude-desktop", "generic"}:
         return []

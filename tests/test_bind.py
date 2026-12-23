@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -89,7 +90,7 @@ def test_bind_two_workspaces_unique_names_and_verify_aligned(tmp_path: Path) -> 
     # Generated mcp_config uses python -m memdock.server + PYTHONUTF8=1 and hook timeout=10
     mcp_a_path = ws_a / ".agents/plugins/memory-hub-alphaproj/mcp_config.json"
     mcp_a = json.loads(mcp_a_path.read_text(encoding="utf-8"))["mcpServers"]["alphaproj"]
-    assert mcp_a["command"].lower().endswith(("python.exe", "python"))
+    assert re.fullmatch(r"python(\d+(\.\d+)*)?(\.exe)?", Path(mcp_a["command"]).name.lower())
     assert mcp_a["args"][:2] == ["-m", "memdock.server"]
     assert mcp_a["env"] == {"PYTHONUTF8": "1"}
 

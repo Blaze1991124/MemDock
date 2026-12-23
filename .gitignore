@@ -22,3 +22,6 @@ Thumbs.db
 # Local personal helper scripts
 sync.bat
 
+# Archived internal early drafts (kept locally, excluded from public repo)
+docs/archive/
+

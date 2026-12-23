@@ -61,7 +61,7 @@ def _space_settings_signature(
     str | None,
     str,
 ]:
-    # Explicitly exclude `client` so a shared external space can be used by different clients.
+    # Explicitly exclude `client` and `clients` so a shared external space can be used by different clients.
     return (
         binding.read_only,
         binding.allowed_extra_fields,
@@ -137,6 +137,11 @@ class SpaceBinding:
     memory_subdir: str | None = None
     preset: str = "general"
     client: str = "antigravity"
+    clients: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.clients:
+            object.__setattr__(self, "clients", (self.client,))
 
 
 @dataclass(frozen=True)
@@ -314,13 +319,45 @@ def _parse_binding(raw: Any) -> SpaceBinding:
         )
     preset = raw_preset.strip()
 
-    raw_client = raw.get("client", "antigravity")
-    if not isinstance(raw_client, str) or raw_client not in VALID_CLIENTS:
-        raise MemDockError(
-            ErrorCode.INVALID_ARGUMENT,
-            f"Configuration field 'bindings.client' must be one of: {', '.join(sorted(VALID_CLIENTS))}.",
+    raw_clients = raw.get("clients")
+    if raw_clients is not None:
+        parsed_clients = _parse_string_tuple(
+            raw_clients, "bindings.clients", allow_empty=False
         )
-    client = raw_client
+        deduped_clients: list[str] = []
+        for item in parsed_clients:
+            if item not in VALID_CLIENTS:
+                raise MemDockError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    f"Configuration field 'bindings.clients' entries must be one of: {', '.join(sorted(VALID_CLIENTS))}.",
+                )
+            if item not in deduped_clients:
+                deduped_clients.append(item)
+        raw_client = raw.get("client")
+        if raw_client is None:
+            client = deduped_clients[0]
+        else:
+            if not isinstance(raw_client, str) or raw_client not in VALID_CLIENTS:
+                raise MemDockError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    f"Configuration field 'bindings.client' must be one of: {', '.join(sorted(VALID_CLIENTS))}.",
+                )
+            if raw_client not in deduped_clients:
+                raise MemDockError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "Configuration field 'bindings.client' must be included in 'bindings.clients'.",
+                )
+            client = raw_client
+        clients = tuple(deduped_clients)
+    else:
+        raw_client = raw.get("client", "antigravity")
+        if not isinstance(raw_client, str) or raw_client not in VALID_CLIENTS:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                f"Configuration field 'bindings.client' must be one of: {', '.join(sorted(VALID_CLIENTS))}.",
+            )
+        client = raw_client
+        clients = (client,)
 
     extra_fields: tuple[str, ...] = ()
     if "allowed_extra_fields" in raw:
@@ -360,6 +397,7 @@ def _parse_binding(raw: Any) -> SpaceBinding:
         memory_subdir=memory_subdir,
         preset=preset,
         client=client,
+        clients=clients,
     )
 
 

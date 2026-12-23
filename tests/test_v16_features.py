@@ -688,6 +688,22 @@ def test_zero_config_init_git_root_slug_detection_idempotency_and_dry_run(
     assert res["verify_command"] == "memdock doctor --json"
     assert (repo / ".codex" / "config.toml").is_file()
     assert (repo / ".cursor" / "mcp.json").is_file()
+    # Both clients' ignore entries must survive in .git/info/exclude
+    exclude_path = repo / ".git" / "info" / "exclude"
+    assert exclude_path.is_file()
+    exclude_text = exclude_path.read_text(encoding="utf-8")
+    for pat in (
+        ".codex/config.toml",
+        ".codex/memdock-rules.md",
+        ".cursor/mcp.json",
+        ".cursor/rules/memdock.mdc",
+    ):
+        assert pat in exclude_text
+    # config.toml persists full client list and doctor verifies all clients
+    import tomllib
+
+    cfg_data = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+    assert cfg_data["bindings"][0]["clients"] == ["codex", "cursor"]
     # Relative paths only, no memory_home absolute path leaked
     assert all(not Path(p).is_absolute() for p in res["files_written"])
     assert str(home) not in json.dumps(res)

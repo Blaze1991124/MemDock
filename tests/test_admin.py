@@ -453,3 +453,51 @@ def test_admin_cli_subprocess_json(tmp_path: Path) -> None:
     p_err = _run_admin("trash", "restore", "--memory-home", str(mem_home), "--file", "../bad.md")
     assert p_err.returncode == 1
     assert b"[ERROR]" in p_err.stderr
+
+
+def test_list_backups_includes_config_toml_and_matches_doctor_count(tmp_path: Path) -> None:
+    mem_home, _ws = _setup_bound_writable_space(tmp_path)
+    writer, _idx = _make_writer(mem_home)
+    created = writer.write_card(
+        "work",
+        "create",
+        layer="L1",
+        changes={"title": "Cfg Backup Test", "body": "v1"},
+        summary="create",
+        evidence="test",
+    )
+    writer.write_card(
+        "work",
+        "update",
+        card_id=created["id"],
+        base_version=created["version"],
+        changes={"body": "v2"},
+        summary="update",
+        evidence="test",
+    )
+
+    cfg_bkp_dir = mem_home / "private" / "backups" / "config"
+    cfg_bkp_dir.mkdir(parents=True, exist_ok=True)
+    time.sleep(0.02)
+    toml_backup = cfg_bkp_dir / "20261223T000000_000000Z_config.toml"
+    toml_backup.write_text("read_only = true\n", encoding="utf-8")
+
+    backups = list_backups(mem_home)
+    names = [item["filename"] for item in backups]
+    assert names[0] == f"config/{toml_backup.name}"
+    assert any(name.endswith(".md") and not name.startswith("config/") for name in names)
+
+    doc = doctor(mem_home)
+    assert doc["backup_count"] == len(backups)
+
+    # .toml backups are listed read-only; restore_backup rejects them cleanly
+    with pytest.raises(MemDockError) as exc_toml:
+        restore_backup(
+            mem_home,
+            f"config/{toml_backup.name}",
+            "work",
+            f"L1/{created['id']}.md",
+            force=True,
+        )
+    assert exc_toml.value.code == ErrorCode.INVALID_ARGUMENT
+
