@@ -56,3 +56,21 @@
 1. **GitHub Actions 远端三端 Runner 实跑**：`.github/workflows/ci.yml` 已在本地通过结构与矩阵校验，首次推送到 GitHub 远端后将触发 `ubuntu-latest` / `macos-latest` / `windows-latest` × Python 3.11 / 3.12 远端实跑。
 2. **ChatGPT Codex CLI / Claude Code / Cursor 真机端到端交互**：适配器生成的配置文件结构、合并保真与 `verify_bindings` 对齐均已通过自动化测试验证，真实客户端 UI 弹窗与会话交互待在对应宿主中实测复核。
 3. **刷新本地 `.venv/Scripts/memdock.exe` 垫片**：在关闭占用旧 `memdock-server.exe` 的宿主进程后，执行一次 `uv sync --dev` 即可在 `.venv/Scripts/` 注册统一的 `memdock` 可执行垫片。
+
+---
+
+## 4. V1.6 增量验收记录（`0.3.0` — 密钥护栏、工具标注、行号溯源、隐私块、Agent 引导与零配置安装）
+
+- **日期**：2026-12-22
+- **版本**：`0.3.0`（运行期依赖仍仅 `mcp>=2.4.0,<3`，零新增第三方依赖）
+- **全量回归**：`uv run --no-sync pytest -v` → **133 passed in 19.56s**（0 failed，0 warnings；116 项既有测试 100% 原样通过 + 新增 17 项 V1.6 测试）
+
+| 编号 | 迭代项 | 验证用例 | 核心验收结论 |
+| --- | --- | --- | --- |
+| **F1** | 纯标准库密钥扫描护栏（`secret_scan.py` + `SECRET_DETECTED`） | `tests/test_secret_scan.py`（5 passed）+ `tests/test_v16_features.py` | 覆盖 AWS / GitHub / GitLab / Anthropic / OpenAI / Google / Slack / Stripe Live / PEM / Bearer & Basic / DB URI 11 类高置信度规则与占位符防误报；写入前 Fail-Closed 拒绝且零原文回显，`in_repo` 零落盘，`delete` 放行，画像写入同步拦截；`markdown`/`obsidian`/`legacy` 导入默认跳过并输出 `[WARN]`，`--allow-secrets` 逃生阀可用。 |
+| **F2** | MCP 标准 `ToolAnnotations` | `tests/test_v16_features.py` | `mem_index` / `mem_read` 标注只读幂等，`mem_write` 标注非只读且破坏性；序列化为标准 camelCase。 |
+| **F3** | `mem_read` 正文相对章节行号与 1-hop 关联 | `tests/test_v16_features.py` | `SectionInfo` / `SectionContent` 追加 `start_line` / `end_line`（1-based 正文相对，空正文 `0/0`），`mem_read` 在 `outline` / `section` / `full` 模式返回行号与 `line_count`，复用既有 `same_space_refs`。 |
+| **F4** | 段落级 `<private>...</private>` 隐私块与 snippet 脱敏 | `tests/test_v16_features.py` | 支持嵌套、未闭合 Fail-Closed、围栏代码块忽略；`mem_read` 返回顶层与分章节 `has_private_blocks` 与 `private_line_ranges`；`DATA_BOUNDARY_NOTICE` 明确全 `visibility` 禁传；`mem_index` snippet 脱敏 `<private>` 与存量凭据，严格维持 8 键契约。 |
+| **F5** | Agent 引导与写入格式自描述 | `tests/test_v16_features.py` | MCP 握手下发路径无关 `instructions`；`mem_write.changes` 声明核心字段与枚举；非法字段与状态值报错直接列出合法名单；规则文件新增“写卡规范”并同步模板。 |
+| **F6** | Agent 友好的零配置安装部署 | `tests/test_v16_features.py` | `memdock init` 自动推导 Git 根目录、`space_id` 与多客户端标记，无信号返回退出码 `3`（`needs_client`），支持 `--dry-run`、重复执行幂等 `already_bound`、`--link-rules`、临时 `uvx` 缓存环境拦截与相对路径 JSON 输出；新增 `docs/INSTALL_FOR_AGENTS.md` 与 `README.md` 快速引导。 |
+| **H1/H2** | 依赖下限与版本统一 & 仓库卫生 | `tests/test_v16_features.py` + `tests/test_repo_hygiene.py`（2 passed） | `pyproject.toml` 声明 `mcp>=2.4.0,<3`、`version = "0.3.0"`，`_SERVER_VERSION` 与 `__version__` 统一读取包元数据；全部新增代码、测试与文档通过 `test_repo_hygiene.py`。 |

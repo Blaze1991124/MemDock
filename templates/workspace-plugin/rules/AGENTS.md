@@ -1,6 +1,8 @@
-# Memory Hub Agent 规则（普通项目工作区）
+# Memory Hub Agent 规则（普通项目工作区模板）
 
-以下规则约束本工作区内的 `memory-hub` MCP 工具（`mem_index`、`mem_read`、`mem_write`）使用方式：
+> 注：本文件为参考模板；通过 `memdock init` / `memdock bind` 绑定工作区时会自动生成包含专属服务名与写策略的规则文件，以生成内容为准。
+
+以下规则约束本工作区内的 MemDock MCP 工具（`mem_index`、`mem_read`、`mem_write`）使用方式：
 
 1. 普通知识问题不查记忆。开始依赖项目背景的任务、切换项目或恢复会话时先 `mem_index()`。
 2. 问进度先找 L0；问已确认事实或决策先找 L1；问原始细节再找 L2 或原卡章节。

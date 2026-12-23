@@ -17,7 +17,7 @@ def _read_utf8_no_bom(path: Path) -> str:
 
 def _iter_public_files() -> list[Path]:
     targets: list[Path] = []
-    for rel in ("src", "templates", "tests", ".github"):
+    for rel in ("src", "templates", "tests", "docs", ".github"):
         base = REPO_ROOT / rel
         if not base.exists():
             continue

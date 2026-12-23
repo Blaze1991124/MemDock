@@ -248,7 +248,15 @@ def _build_rules_markdown(
         "8. 不因闲聊、猜测、一次选择或任务结束自动写记忆。歧义先问，没找到就说未找到。\n"
         "9. 未绑定、空间不匹配、只读、版本冲突、审批取消或服务不可用时停止相应操作，不声称已保存。\n"
         "10. 仅在专用画像整理工作区中整理画像；普通项目会话不得直接修改 `user_profile` 或批量扫描其他项目。\n"
-        "11. **私密判断防外泄护栏（`visibility == \"private\"`）**：默认 `visibility` 为 `private` 的卡片属于个人私有记忆与独有判断，仅供当前用户个人决策参考；未经用户明确点名批准，严禁将其内容复制到团队共享文档、代码注释、Git Commit Message 或任何对外交付物中。\n"
+        "11. **私密判断防外泄护栏（`visibility == \"private\"`）**：默认 `visibility` 为 `private` 的卡片属于个人私有记忆与独有判断，仅供当前用户个人决策参考；未经用户明确点名批准，严禁将其内容复制到团队共享文档、代码注释、Git Commit Message 或任何对外交付物中。\n\n"
+        "## 写卡规范（Card Authoring Conventions）\n"
+        "1. 一张卡只承载一个主题；同一事实优先 `update` 原卡，不新建近似卡。\n"
+        "2. 正文用 `#` / `##` 分节，便于 `mem_read` 大纲与按节读取；单节不宜过长。\n"
+        "3. 结论先行，随后给依据或来源；涉及时效的事实填写 `business_fact_as_of`（`YYYY-MM-DD`）。\n"
+        "4. 引用同空间卡片用 `[[m_xxxxxxxx]]` 或 `parent_id`，不写文件路径。\n"
+        "5. 个人判断、不可外传的段落放入 `<private>...</private>`。\n"
+        "6. 不写入任何凭据（会被 `SECRET_DETECTED` 拒绝），改写为环境变量名。\n"
+        "7. L0 卡完成后改 `lifecycle: closed`，L1 被推翻改 `validity: superseded` 并在正文注明替代卡。\n"
     )
 
 

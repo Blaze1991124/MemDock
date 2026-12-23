@@ -21,6 +21,7 @@ MANAGED_DIR_TO_LAYER: dict[str, str] = {
     "L2": "L2",
 }
 L0_CLOSED_LIFECYCLES: frozenset[str] = frozenset({"closed", "archived"})
+L0_VALID_LIFECYCLES: frozenset[str] = frozenset({"active", "closed", "archived"})
 L1_VALID_VALIDITY: frozenset[str] = frozenset(
     {"current", "superseded", "historical", "deprecated"}
 )
@@ -38,6 +39,7 @@ _CARD_ID_RE = re.compile(r"(?<![A-Za-z0-9_])(m_[a-f0-9]+)(?![A-Za-z0-9_])")
 _PARENT_ID_RE = re.compile(
     r"(?<![A-Za-z0-9_])parent_id[ \t]*[:：][ \t]*([A-Za-z0-9_.-]+)"
 )
+_PRIVATE_TAG_RE = re.compile(r"</?private>", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,8 @@ class SectionInfo:
     heading: str
     level: int
     char_count: int
+    start_line: int = 0
+    end_line: int = 0
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,8 @@ class SectionContent:
     heading: str
     level: int
     content: str
+    start_line: int = 0
+    end_line: int = 0
 
 
 @dataclass(frozen=True)
@@ -309,12 +315,15 @@ def _split_sections(body: str) -> list[SectionContent]:
             headings.append((idx, heading_text, level))
 
     if not headings:
+        line_count = len(raw_lines)
         return [
             SectionContent(
                 section_id="sec_0",
                 heading="Document",
                 level=0,
                 content=body,
+                start_line=1 if line_count > 0 else 0,
+                end_line=line_count,
             )
         ]
 
@@ -328,6 +337,8 @@ def _split_sections(body: str) -> list[SectionContent]:
                 heading="Preamble",
                 level=0,
                 content=preamble,
+                start_line=1,
+                end_line=first_heading_idx,
             )
         )
 
@@ -342,9 +353,16 @@ def _split_sections(body: str) -> list[SectionContent]:
                 heading=heading_text,
                 level=level,
                 content="".join(raw_lines[line_idx:next_idx]),
+                start_line=line_idx + 1,
+                end_line=next_idx,
             )
         )
     return sections
+
+
+def count_body_lines(body: str) -> int:
+    """Count 1-based lines in a card body using the same line splitter as outline."""
+    return len(_split_lines_keep_endings(body))
 
 
 def build_outline(body: str) -> list[SectionInfo]:
@@ -355,6 +373,8 @@ def build_outline(body: str) -> list[SectionInfo]:
             heading=sec.heading,
             level=sec.level,
             char_count=len(sec.content),
+            start_line=sec.start_line,
+            end_line=sec.end_line,
         )
         for sec in _split_sections(body)
     ]
@@ -369,6 +389,117 @@ def extract_section(body: str, section_id: str) -> SectionContent:
         ErrorCode.INVALID_ARGUMENT,
         f"Unknown section_id: {section_id}",
     )
+
+
+def find_private_ranges(body: str) -> list[tuple[int, int]]:
+    """Find merged 1-based inclusive body line ranges enclosed in <private>...</private>."""
+    raw_lines = _split_lines_keep_endings(body)
+    if not raw_lines:
+        return []
+
+    raw_ranges: list[tuple[int, int]] = []
+    fence_char: str | None = None
+    fence_len = 0
+    depth = 0
+    range_start: int | None = None
+
+    for idx, raw_line in enumerate(raw_lines):
+        line_num = idx + 1
+        line_no_eol = raw_line.rstrip("\r\n")
+        in_fence = fence_char is not None
+        fence_char, fence_len, is_fence_line = _update_fence_state(
+            line_no_eol, fence_char, fence_len
+        )
+        if in_fence or is_fence_line:
+            continue
+        for match in _PRIVATE_TAG_RE.finditer(line_no_eol):
+            tag = match.group(0).lower()
+            if tag == "<private>":
+                if depth == 0:
+                    range_start = line_num
+                depth += 1
+            elif depth > 0:
+                depth -= 1
+                if depth == 0 and range_start is not None:
+                    raw_ranges.append((range_start, line_num))
+                    range_start = None
+
+    if depth > 0 and range_start is not None:
+        raw_ranges.append((range_start, len(raw_lines)))
+
+    if not raw_ranges:
+        return []
+
+    merged: list[tuple[int, int]] = [raw_ranges[0]]
+    for start, end in raw_ranges[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end + 1:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def range_overlaps(
+    start_line: int, end_line: int, ranges: list[tuple[int, int]]
+) -> bool:
+    """Return True if inclusive [start_line, end_line] overlaps any range in ranges."""
+    if start_line <= 0 or end_line <= 0 or not ranges:
+        return False
+    return any(r_start <= end_line and r_end >= start_line for r_start, r_end in ranges)
+
+
+def strip_private_blocks(text: str, placeholder: str = "[private]") -> str:
+    """Replace <private>...</private> blocks outside fenced code blocks with placeholder."""
+    raw_lines = _split_lines_keep_endings(text)
+    if not raw_lines:
+        return ""
+
+    out: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    depth = 0
+    emitted_placeholder = False
+
+    for raw_line in raw_lines:
+        line_no_eol = raw_line.rstrip("\r\n")
+        eol = raw_line[len(line_no_eol) :]
+        in_fence = fence_char is not None
+        fence_char, fence_len, is_fence_line = _update_fence_state(
+            line_no_eol, fence_char, fence_len
+        )
+        if in_fence or is_fence_line:
+            if depth == 0:
+                out.append(raw_line)
+            elif not emitted_placeholder:
+                out.append(placeholder)
+                emitted_placeholder = True
+            continue
+
+        pos = 0
+        for match in _PRIVATE_TAG_RE.finditer(line_no_eol):
+            segment = line_no_eol[pos : match.start()]
+            if depth == 0 and segment:
+                out.append(segment)
+            tag = match.group(0).lower()
+            if tag == "<private>":
+                if depth == 0:
+                    out.append(placeholder)
+                    emitted_placeholder = True
+                depth += 1
+            elif depth > 0:
+                depth -= 1
+                if depth == 0:
+                    emitted_placeholder = False
+            else:
+                out.append(match.group(0))
+            pos = match.end()
+
+        tail = line_no_eol[pos:]
+        if depth == 0:
+            out.append(tail + eol)
+
+    return "".join(out)
 
 
 def _strip_fenced_code_blocks(text: str) -> str:

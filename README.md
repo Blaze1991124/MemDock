@@ -14,13 +14,13 @@ MemDock gives your AI coding and writing agents durable, workspace-isolated pers
 
 - **Zero login, zero cloud lock-in, zero mandatory API keys**: reuses your existing AI client's reasoning power.
 - **Zero Docker, zero vector DB**: plain UTF-8 Markdown cards (`L0` / `L1` / `L2`) with an in-memory `mtime` index (~5 ms P95 query).
-- **Strict workspace isolation & safety**: only 3 MCP tools (`mem_index`, `mem_read`, `mem_write`), optimistic version locking, pre-write snapshots (`private/backups/`), recoverable soft-delete trash (`private/trash/`), and `visibility: private` anti-leak guardrails.
+- **Strict workspace isolation & safety**: only 3 MCP tools (`mem_index`, `mem_read`, `mem_write`) with standard MCP `ToolAnnotations` and initialization `instructions`, optimistic version locking, pre-write snapshots (`private/backups/`), recoverable soft-delete trash (`private/trash/`), fail-closed pure-stdlib secret scanning (`SECRET_DETECTED`), body-relative section line numbers with 1-hop `same_space_refs`, and card-level `visibility: private` + paragraph-level `<private>...</private>` anti-leak guardrails.
 
 MemDock 通过标准 **MCP** 协议为你的 AI Agent 提供持久化、按工作区严格隔离的个人记忆与上下文叠加层，主打**零基础设施启动**：
 
 - **无需登录、无需云端绑定、无需强制配置 LLM API Key**：直接复用你已有 AI 客户端的推理算力。
 - **无需 Docker、无需向量数据库**：纯 UTF-8 Markdown 卡片（`L0` / `L1` / `L2`）+ 内存 `mtime` 缓存索引（热查询 P95 约 5 ms）。
-- **严格隔离与安全兜底**：仅暴露 3 个 MCP 工具（`mem_index` / `mem_read` / `mem_write`），内置乐观锁、写前快照（`private/backups/`）、可恢复回收站（`private/trash/`）与 `visibility: private` 私密判断防外泄护栏。
+- **严格隔离与安全兜底**：仅暴露 3 个 MCP 工具（`mem_index` / `mem_read` / `mem_write`），附带标准 MCP `ToolAnnotations` 与握手 `instructions`；内置乐观锁、写前快照（`private/backups/`）、可恢复回收站（`private/trash/`）、纯标准库写入前密钥扫描护栏（`SECRET_DETECTED`）、正文相对章节行号与 1-hop 同空间关联（`same_space_refs`），以及卡片级 `visibility: private` + 段落级 `<private>...</private>` 防外泄护栏。
 
 ---
 
@@ -40,12 +40,33 @@ MemDock cleanly separates **team Git repositories** from **personal private proj
 
 ## 60-Second Quickstart / 60 秒快速上手
 
-### 1. Install / 安装
+### Install with your AI agent / 让 Agent 帮你安装（零配置推荐）
+
+Paste this into your AI coding agent inside any project workspace:
+
+> Follow `docs/INSTALL_FOR_AGENTS.md` in MemDock to install MemDock (`uv tool install git+https://github.com/<org>/MemDock`) and bind this project with `memdock init --json`, then run `memdock doctor --json` and tell me when to reload MCP.
+
+将下面这句话直接发给当前项目里的 AI Agent 即可完成零配置安装与自检：
+
+> 请按 MemDock 仓库的 `docs/INSTALL_FOR_AGENTS.md` 执行安装（`uv tool install git+https://github.com/<org>/MemDock`），在当前项目运行 `memdock init --json` 完成自动绑定，再执行 `memdock doctor --json` 自检并告诉我何时重载 MCP。
+
+### 1. Install / 手动安装
 
 Requires **Python 3.11+** and [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
-git clone https://github.com/<your-org>/MemDock.git
+# Recommended: persistent tool install (no git clone needed)
+uv tool install git+https://github.com/<org>/MemDock
+
+# Zero-config bind in your project root (auto-detects Git root, space_id, and MCP client)
+memdock init --dry-run --json
+memdock init --json
+```
+
+Or install from a local clone for development:
+
+```bash
+git clone https://github.com/<org>/MemDock.git
 cd MemDock
 uv sync
 ```

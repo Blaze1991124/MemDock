@@ -73,7 +73,7 @@ def run_core_guard(
     if card.layer == "L1" and card.validity not in L1_VALID_VALIDITY:
         raise MemDockError(
             ErrorCode.GUARD_FAILED,
-            "L1 card validity must be one of the canonical values.",
+            f"L1 card validity must be one of: {', '.join(sorted(L1_VALID_VALIDITY))}.",
         )
 
     try:

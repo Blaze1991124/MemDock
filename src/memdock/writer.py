@@ -14,7 +14,13 @@ import secrets
 import time
 from typing import Any
 
-from memdock.cards import L0_CLOSED_LIFECYCLES, VALID_VISIBILITIES, scan_space_cards
+from memdock.cards import (
+    L0_CLOSED_LIFECYCLES,
+    L0_VALID_LIFECYCLES,
+    L1_VALID_VALIDITY,
+    VALID_VISIBILITIES,
+    scan_space_cards,
+)
 from memdock.config import HubConfig, SpaceBinding, canonical_key
 from memdock.errors import ErrorCode, MemDockError
 from memdock.frontmatter import (
@@ -25,6 +31,7 @@ from memdock.frontmatter import (
 )
 from memdock.guards import run_core_guard, run_external_guard
 from memdock.index import IndexBackend
+from memdock.secret_scan import format_findings, scan_card_text
 from memdock.security import assert_within_root
 
 CORE_WRITABLE_FIELDS: frozenset[str] = frozenset(
@@ -426,15 +433,32 @@ def _validate_changes_keys(
         if not isinstance(key, str) or key in FORBIDDEN_SYSTEM_FIELDS:
             raise MemDockError(
                 ErrorCode.INVALID_ARGUMENT,
-                f"Field '{key}' is a protected system field and cannot be written.",
+                f"Field '{key}' is a protected system field and cannot be written. "
+                "System-managed fields cannot be written.",
             )
         if key not in allowed_keys:
+            allowed_list = ", ".join(sorted(allowed_keys))
             raise MemDockError(
                 ErrorCode.INVALID_ARGUMENT,
-                f"Field '{key}' is not allowed for this space.",
+                f"Field '{key}' is not allowed for this space. "
+                f"Allowed fields: {allowed_list}.",
             )
     if "visibility" in changes:
         _validate_and_normalize_visibility(changes["visibility"])
+    if "lifecycle" in changes and changes["lifecycle"] is not None:
+        raw_lc = changes["lifecycle"]
+        if not isinstance(raw_lc, str) or raw_lc.strip().lower() not in L0_VALID_LIFECYCLES:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                f"lifecycle must be one of: {', '.join(sorted(L0_VALID_LIFECYCLES))}.",
+            )
+    if "validity" in changes and changes["validity"] is not None:
+        raw_val = changes["validity"]
+        if not isinstance(raw_val, str) or raw_val.strip().lower() not in L1_VALID_VALIDITY:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                f"validity must be one of: {', '.join(sorted(L1_VALID_VALIDITY))}.",
+            )
 
 
 def _require_non_empty_str(value: Any, name: str) -> str:
@@ -462,6 +486,25 @@ class MemoryWriter:
         self.host_approval_verified = host_approval_verified
         self.lock_timeout_seconds = lock_timeout_seconds
 
+    @staticmethod
+    def _assert_no_secrets(
+        raw_bytes: bytes,
+        *,
+        orig_had_secrets: bool = False,
+    ) -> None:
+        text = raw_bytes.decode("utf-8", errors="replace")
+        findings = scan_card_text(text)
+        if not findings:
+            return
+        msg = (
+            "Potential credential detected; write rejected. "
+            f"Findings: {format_findings(findings)}. "
+            "Remove the credential or reference it by environment variable name instead."
+        )
+        if orig_had_secrets:
+            msg += " Existing card content may already contain it; remove it via update or delete the card."
+        raise MemDockError(ErrorCode.SECRET_DETECTED, msg)
+
     def _verify_card(
         self,
         binding: SpaceBinding,
@@ -469,6 +512,8 @@ class MemoryWriter:
         card_path: Path,
         action: str,
     ) -> None:
+        if action != "delete":
+            self._assert_no_secrets(card_path.read_bytes())
         run_core_guard(binding.space_id, space_root, card_path, self.config.memory_home)
         run_external_guard(binding, space_root, card_path, action)
 
@@ -601,6 +646,7 @@ class MemoryWriter:
                 frontmatter[key] = value
 
         new_bytes = render_new_card(frontmatter, body).encode("utf-8")
+        self._assert_no_secrets(new_bytes)
         target_path = space_root / target_subdir / f"{new_id}.md"
         resolved_target = assert_within_root(target_path, space_root)
 
@@ -745,6 +791,10 @@ class MemoryWriter:
             new_body,
             remove_keys=remove_keys or None,
         ).encode("utf-8")
+        self._assert_no_secrets(
+            final_bytes,
+            orig_had_secrets=bool(scan_card_text(orig_text)),
+        )
 
         resolved_target = assert_within_root(target_path, space_root)
         if dir_changed and resolved_target.exists():

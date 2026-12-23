@@ -27,6 +27,7 @@ from memdock.cards import (
 from memdock.errors import ErrorCode, MemDockError
 from memdock.frontmatter import parse_document, update_frontmatter_lines
 from memdock.index import ScanIndexBackend
+from memdock.secret_scan import format_findings, scan_card_text
 from memdock.writer import FileLock
 
 INDEX_FILENAMES: frozenset[str] = frozenset({"MEMORY_INDEX.md", "L1_CATALOG.md"})
@@ -351,6 +352,7 @@ def stage_legacy_memory(
     *,
     space_id: str = "work",
     dry_run: bool = False,
+    allow_secrets: bool = False,
 ) -> dict[str, Any]:
     """Copy managed cards from source_dir into an empty target space without modifying source."""
     resolved_source = _validate_source_dir(source_dir)
@@ -395,6 +397,9 @@ def stage_legacy_memory(
     l1_non_current_count = 0
     expected_active_ids: dict[str, set[str]] = {"L0": set(), "L1": set(), "L2": set()}
     staged_rel_paths: list[str] = []
+    skipped_secrets = 0
+    secret_findings_report: list[dict[str, Any]] = []
+    allowed_secret_files: list[str] = []
     verified = False
     should_verify_index = (
         resolved_target.parent.name == "spaces" and resolved_target.name == space_id
@@ -410,21 +415,46 @@ def stage_legacy_memory(
             stage_space.mkdir(parents=True, exist_ok=False)
 
         for rel_posix, src_path, card in candidates:
+            raw_src_bytes = src_path.read_bytes()
+            clean_src_bytes = (
+                raw_src_bytes[3:] if raw_src_bytes.startswith(_UTF8_BOM) else raw_src_bytes
+            )
+            src_text = clean_src_bytes.decode("utf-8")
+            findings = scan_card_text(src_text)
+            if findings:
+                summary = format_findings(findings)
+                secret_findings_report.append(
+                    {
+                        "source": rel_posix,
+                        "findings": [
+                            {"rule": f.rule_id, "region": f.region, "line": f.line}
+                            for f in findings
+                        ],
+                    }
+                )
+                if not allow_secrets:
+                    skipped_secrets += 1
+                    _log(
+                        "WARN",
+                        f"{rel_posix}: skipped, potential credential at {summary}.",
+                    )
+                    continue
+                allowed_secret_files.append(rel_posix)
+                _log(
+                    "WARN",
+                    f"{rel_posix}: allowed via --allow-secrets, potential credential at {summary}.",
+                )
+
             effective_id = card.id
             out_bytes: bytes | None = None
             if effective_id is None:
                 effective_id = _allocate_card_id(space_id, rel_posix, used_ids)
                 ids_assigned_count += 1
                 if not dry_run:
-                    raw_bytes = src_path.read_bytes()
-                    if raw_bytes.startswith(_UTF8_BOM):
-                        raw_bytes = raw_bytes[3:]
-                    raw_text = raw_bytes.decode("utf-8")
-                    updated_text = update_frontmatter_lines(raw_text, {"id": effective_id})
+                    updated_text = update_frontmatter_lines(src_text, {"id": effective_id})
                     out_bytes = updated_text.encode("utf-8")
             elif not dry_run:
-                raw_bytes = src_path.read_bytes()
-                out_bytes = raw_bytes[3:] if raw_bytes.startswith(_UTF8_BOM) else raw_bytes
+                out_bytes = clean_src_bytes
 
             if not dry_run and stage_space is not None and out_bytes is not None:
                 dst_path = stage_space / Path(*rel_posix.split("/"))
@@ -476,7 +506,7 @@ def stage_legacy_memory(
         if stage_root is not None:
             shutil.rmtree(stage_root, ignore_errors=True)
 
-    return {
+    report: dict[str, Any] = {
         "space_id": space_id,
         "dry_run": dry_run,
         "staged_card_count": len(staged_rel_paths),
@@ -488,6 +518,11 @@ def stage_legacy_memory(
         "l1_non_current_count": l1_non_current_count,
         "verified": verified,
     }
+    if secret_findings_report or allow_secrets:
+        report["skipped_secrets"] = skipped_secrets
+        report["secret_findings"] = secret_findings_report
+        report["allowed_secret_files"] = allowed_secret_files
+    return report
 
 
 def _clean_import_str(value: Any) -> str | None:
@@ -536,6 +571,7 @@ def import_markdown_directory(
     space_id: str,
     target_layer: str = "L1",
     dry_run: bool = False,
+    allow_secrets: bool = False,
 ) -> dict[str, Any]:
     """Import generic Markdown/Obsidian notes into an initialized or new space.
 
@@ -616,6 +652,9 @@ def import_markdown_directory(
 
     today_str = date.today().isoformat()
     warnings: list[str] = []
+    skipped_secrets = 0
+    secret_findings_report: list[dict[str, Any]] = []
+    allowed_secret_files: list[str] = []
     planned_items: list[tuple[Path, str, bytes]] = []
 
     with lock_ctx:
@@ -645,6 +684,33 @@ def import_markdown_directory(
                     ErrorCode.INVALID_ARGUMENT,
                     f"Source file is not valid UTF-8: {rel_posix}",
                 ) from exc
+
+            findings = scan_card_text(raw_text)
+            if findings:
+                summary = format_findings(findings)
+                secret_findings_report.append(
+                    {
+                        "source": rel_posix,
+                        "findings": [
+                            {"rule": f.rule_id, "region": f.region, "line": f.line}
+                            for f in findings
+                        ],
+                    }
+                )
+                if not allow_secrets:
+                    skipped_secrets += 1
+                    skipped_count += 1
+                    msg = f"{rel_posix}: skipped, potential credential at {summary}."
+                    warnings.append(msg)
+                    _log("WARN", msg)
+                    continue
+                allowed_secret_files.append(rel_posix)
+                msg = (
+                    f"{rel_posix}: allowed via --allow-secrets, "
+                    f"potential credential at {summary}."
+                )
+                warnings.append(msg)
+                _log("WARN", msg)
 
             parsed = parse_document(raw_text)
             fm = dict(parsed.frontmatter) if isinstance(parsed.frontmatter, dict) else {}
@@ -727,6 +793,9 @@ def import_markdown_directory(
                 "planned_files": [rel_dst for _dst, rel_dst, _data in planned_items],
                 "skipped_count": skipped_count,
                 "skipped_hidden": skipped_hidden,
+                "skipped_secrets": skipped_secrets,
+                "secret_findings": secret_findings_report,
+                "allowed_secret_files": allowed_secret_files,
                 "warning_count": len(warnings),
                 "warnings": warnings,
             }
@@ -784,6 +853,9 @@ def import_markdown_directory(
         "imported_files": [rel_dst for _dst, rel_dst, _data in planned_items],
         "skipped_count": skipped_count,
         "skipped_hidden": skipped_hidden,
+        "skipped_secrets": skipped_secrets,
+        "secret_findings": secret_findings_report,
+        "allowed_secret_files": allowed_secret_files,
         "warning_count": len(warnings),
         "warnings": warnings,
     }
@@ -838,6 +910,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="Report planned staging counts without creating or writing any files.",
+    )
+    stage_parser.add_argument(
+        "--allow-secrets",
+        action="store_true",
+        help="Allow staging files that match potential credential patterns (still emits warnings).",
     )
     stage_parser.add_argument(
         "--json",
@@ -906,6 +983,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.target,
                 space_id=args.space_id,
                 dry_run=bool(args.dry_run),
+                allow_secrets=bool(args.allow_secrets),
             )
             _log(
                 "INFO",

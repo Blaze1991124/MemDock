@@ -1,7 +1,24 @@
+# Python / build artifacts
 .venv/
 __pycache__/
 *.py[cod]
-.pytest_cache/
 *.egg-info/
 dist/
 build/
+
+# Test & coverage caches
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+*.tmp
+
+# Local personal helper scripts
+sync.bat
+

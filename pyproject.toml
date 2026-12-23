@@ -4,11 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "memdock"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local-first MCP personal memory hub and context overlay for AI agents"
 requires-python = ">=3.11"
 dependencies = [
-    "mcp>=1.6.0",
+    "mcp>=2.4.0,<3",
 ]
 
 [project.scripts]

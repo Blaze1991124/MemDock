@@ -3,24 +3,45 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
 import sys
+import tomllib
 from typing import Any
 
 from memdock import admin as admin_mod
 from memdock import benchmark as benchmark_mod
 from memdock import bind as bind_mod
 from memdock import server as server_mod
+from memdock.adapters import (
+    apply_client_adapter,
+    default_server_name,
+    resolve_python_executable,
+)
 from memdock.bind import bind_workspace
-from memdock.config import VALID_CLIENTS, load_config, resolve_memory_home
+from memdock.config import (
+    VALID_CLIENTS,
+    canonical_key,
+    canonical_path,
+    load_config,
+    resolve_memory_home,
+)
 from memdock.errors import ErrorCode, MemDockError
 from memdock.migrate import import_markdown_directory, stage_legacy_memory
-from memdock.presets import PRESETS
+from memdock.presets import PRESETS, get_preset
 
 _VALID_WRITE_POLICIES = ("ask_delete_only", "ask_all", "auto")
 _BIND_DELEGATED = frozenset({"bind", "curate", "verify"})
 _ADMIN_DELEGATED = frozenset({"doctor", "trash", "backups", "unlock", "unfreeze"})
+_SLUG_INVALID_RE = re.compile(r"[^a-z0-9_-]+")
+_SLUG_DASHES_RE = re.compile(r"-{2,}")
+_LINK_BEGIN = "<!-- memdock:begin -->"
+_LINK_END = "<!-- memdock:end -->"
+_EXIT_NEEDS_CLIENT = 3
 
 
 def _log(level: str, message: str) -> None:
@@ -53,8 +74,17 @@ def _build_init_parser() -> argparse.ArgumentParser:
         prog="memdock init",
         description="Initialize a MemDock space binding with out-of-the-box defaults.",
     )
-    parser.add_argument("--workspace", required=True, type=Path, help="Workspace directory to bind.")
-    parser.add_argument("--space-id", required=True, help="Target space identifier.")
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=None,
+        help="Workspace directory to bind (default: Git root or current directory).",
+    )
+    parser.add_argument(
+        "--space-id",
+        default=None,
+        help="Target space identifier (default: derived from workspace directory name).",
+    )
     parser.add_argument(
         "--memory-home",
         type=Path,
@@ -80,9 +110,11 @@ def _build_init_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--client",
-        choices=tuple(sorted(VALID_CLIENTS)),
-        default="generic",
-        help="Target MCP client adapter (default: generic).",
+        default=None,
+        help=(
+            "Target MCP client adapter(s), comma-separated or 'auto' "
+            f"(valid: {', '.join(sorted(VALID_CLIENTS))})."
+        ),
     )
     parser.add_argument(
         "--write-policy",
@@ -110,6 +142,21 @@ def _build_init_parser() -> argparse.ArgumentParser:
         "--allow-update",
         action="store_true",
         help="Allow updating an existing binding.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview planned binding and files without writing anything.",
+    )
+    parser.add_argument(
+        "--link-rules",
+        action="store_true",
+        help="Append an idempotent rule reference block into AGENTS.md / CLAUDE.md.",
+    )
+    parser.add_argument(
+        "--allow-ephemeral",
+        action="store_true",
+        help="Allow binding even when running from an ephemeral uvx/cache Python environment.",
     )
     parser.add_argument(
         "--output",
@@ -167,6 +214,11 @@ def _build_import_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Preview planned import without writing any files.",
     )
+    parser.add_argument(
+        "--allow-secrets",
+        action="store_true",
+        help="Allow importing files that match potential credential patterns (still emits warnings).",
+    )
     parser.add_argument("--json", action="store_true", help="Emit import report as JSON.")
     return parser
 
@@ -192,50 +244,515 @@ def _build_top_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _find_git_root(start: Path) -> Path | None:
+    cur = canonical_path(start)
+    for candidate in (cur, *cur.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def _resolve_default_workspace(raw_workspace: Path | None) -> Path:
+    if raw_workspace is not None:
+        return raw_workspace
+    cwd = Path.cwd()
+    return _find_git_root(cwd) or cwd
+
+
+def _load_existing_bindings(memory_home: Path) -> list[dict[str, Any]]:
+    cfg_path = canonical_path(memory_home) / "config.toml"
+    if not cfg_path.is_file():
+        return []
+    try:
+        data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return []
+    raw = data.get("bindings")
+    if not isinstance(raw, list):
+        return []
+    return [dict(item) for item in raw if isinstance(item, dict)]
+
+
+def _derive_space_id(workspace: Path, existing_bindings: list[dict[str, Any]]) -> str:
+    ws_canon = canonical_path(workspace)
+    ws_key = canonical_key(ws_canon)
+    used_ids: set[str] = set()
+    for binding in existing_bindings:
+        b_ws = binding.get("workspace")
+        b_sid = binding.get("space_id")
+        if isinstance(b_sid, str) and b_sid.strip():
+            used_ids.add(b_sid.strip().lower())
+            if isinstance(b_ws, str) and canonical_key(Path(b_ws)) == ws_key:
+                return b_sid.strip()
+
+    raw_name = ws_canon.name.lower()
+    slug = _SLUG_INVALID_RE.sub("-", raw_name)
+    slug = _SLUG_DASHES_RE.sub("-", slug).strip("-_")
+    if not slug or not slug[0].isalnum():
+        slug = "project"
+    slug = slug[:64]
+
+    if slug.lower() not in used_ids:
+        return slug
+
+    suffix = 2
+    while True:
+        tail = f"-{suffix}"
+        candidate = f"{slug[: 64 - len(tail)]}{tail}"
+        if candidate.lower() not in used_ids:
+            return candidate
+        suffix += 1
+
+
+def _is_ephemeral_python(python_exe: Path) -> bool:
+    norm = str(python_exe).replace("\\", "/").lower()
+    if any(
+        marker in norm
+        for marker in (
+            "/uv/cache/archive-v",
+            "/uv/cache/builds-v",
+            "/uv/cache/environments-v",
+        )
+    ):
+        return True
+    uv_cache = os.environ.get("UV_CACHE_DIR", "").strip()
+    if uv_cache:
+        cache_norm = str(canonical_path(Path(uv_cache))).replace("\\", "/").lower().rstrip("/")
+        if norm.startswith(cache_norm + "/"):
+            return True
+    return False
+
+
+def _parse_client_list(raw: str) -> list[str]:
+    clients: list[str] = []
+    for part in raw.split(","):
+        token = part.strip().lower()
+        if not token:
+            continue
+        if token not in VALID_CLIENTS:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                f"Invalid client '{token}'. Expected one of: {', '.join(sorted(VALID_CLIENTS))}, or 'auto'.",
+            )
+        if token not in clients:
+            clients.append(token)
+    if not clients:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Client list cannot be empty. Expected one of: {', '.join(sorted(VALID_CLIENTS))}, or 'auto'.",
+        )
+    return clients
+
+
+def _detect_workspace_clients(workspace: Path) -> list[str]:
+    detected: list[str] = []
+    if (workspace / ".agents").exists():
+        detected.append("antigravity")
+    if (workspace / ".codex").exists():
+        detected.append("codex")
+    if (workspace / ".cursor").exists():
+        detected.append("cursor")
+    if (workspace / ".mcp.json").exists() or (workspace / "CLAUDE.md").exists():
+        detected.append("claude-code")
+    return detected
+
+
+def _resolve_init_clients(
+    raw_client: str | None,
+    workspace: Path,
+    *,
+    explicit_legacy_args: bool,
+) -> list[str]:
+    if raw_client is not None and raw_client.strip().lower() != "auto":
+        return _parse_client_list(raw_client)
+
+    env_client = os.environ.get("MEMDOCK_CLIENT", "").strip()
+    if env_client:
+        return _parse_client_list(env_client)
+
+    detected = _detect_workspace_clients(workspace)
+    if detected:
+        return detected
+
+    if raw_client is None and explicit_legacy_args:
+        return ["generic"]
+    return []
+
+
+def _relativize_path(path: Path, workspace: Path, memory_home: Path) -> str:
+    ws_canon = canonical_path(workspace)
+    mh_canon = canonical_path(memory_home)
+    p_canon = canonical_path(path)
+    try:
+        return p_canon.relative_to(ws_canon).as_posix()
+    except ValueError:
+        pass
+    try:
+        rel_mh = p_canon.relative_to(mh_canon).as_posix()
+        return f"<memory_home>/{rel_mh}"
+    except ValueError:
+        return p_canon.name
+
+
+def _planned_client_files(client: str, space_id: str) -> list[str]:
+    slug = space_id.lower()
+    if client == "antigravity":
+        base = f".agents/plugins/memory-hub-{slug}"
+        return [
+            f"{base}/plugin.json",
+            f"{base}/mcp_config.json",
+            f"{base}/hooks.json",
+            f"{base}/hooks/mem_write_gate.py",
+            f"{base}/rules/AGENTS.md",
+        ]
+    if client == "codex":
+        return [".codex/config.toml", ".codex/memdock-rules.md"]
+    if client == "claude-code":
+        return [".mcp.json", ".memdock-rules.md"]
+    if client == "cursor":
+        return [".cursor/mcp.json", ".cursor/rules/memdock.mdc"]
+    return []
+
+
+def _is_git_tracked(workspace: Path, rel_posix: str) -> bool:
+    if _find_git_root(workspace) is None:
+        return False
+    try:
+        proc = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", rel_posix],
+            cwd=str(workspace),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _link_rules_for_clients(
+    workspace: Path, clients: list[str]
+) -> tuple[list[Path], list[dict[str, str]]]:
+    written: list[Path] = []
+    extra_steps: list[dict[str, str]] = []
+    targets: list[tuple[str, str]] = []
+    if "codex" in clients:
+        targets.append(("AGENTS.md", ".codex/memdock-rules.md"))
+    if "claude-code" in clients:
+        targets.append(("CLAUDE.md", ".memdock-rules.md"))
+
+    for target_rel, rules_rel in targets:
+        target_path = workspace / target_rel
+        block = (
+            f"{_LINK_BEGIN}\n"
+            f"For MemDock memory usage rules in this workspace, follow `{rules_rel}`.\n"
+            f"{_LINK_END}\n"
+        )
+        if target_path.is_file():
+            existing = target_path.read_text(encoding="utf-8")
+            start_idx = existing.find(_LINK_BEGIN)
+            end_idx = existing.find(_LINK_END)
+            if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+                end_after = end_idx + len(_LINK_END)
+                if end_after < len(existing) and existing[end_after] == "\n":
+                    end_after += 1
+                updated = existing[:start_idx] + block + existing[end_after:]
+            else:
+                sep = "" if (not existing or existing.endswith("\n\n")) else ("\n" if existing.endswith("\n") else "\n\n")
+                updated = existing + sep + block
+        else:
+            updated = block
+        target_path.write_text(updated, encoding="utf-8", newline="\n")
+        written.append(target_path)
+        if _is_git_tracked(workspace, target_rel):
+            extra_steps.append(
+                {
+                    "id": f"git_tracked_{target_rel}",
+                    "text": f"Note: {target_rel} is tracked by Git; the appended MemDock reference block will appear in git diff.",
+                }
+            )
+    return written, extra_steps
+
+
+def _build_next_steps(
+    clients: list[str], *, link_rules: bool, extra_steps: list[dict[str, str]]
+) -> list[dict[str, str]]:
+    steps: list[dict[str, str]] = [
+        {
+            "id": "reload_host",
+            "text": "Restart or reload MCP servers in your client so the new MemDock server becomes active.",
+        }
+    ]
+    if not link_rules:
+        if "codex" in clients:
+            steps.append(
+                {
+                    "id": "link_rules_codex",
+                    "text": "Optional: reference .codex/memdock-rules.md from AGENTS.md (core guidance is also delivered via MCP instructions).",
+                }
+            )
+        if "claude-code" in clients:
+            steps.append(
+                {
+                    "id": "link_rules_claude_code",
+                    "text": "Optional: reference .memdock-rules.md from CLAUDE.md (core guidance is also delivered via MCP instructions).",
+                }
+            )
+    if any(c in {"claude-desktop", "generic"} for c in clients):
+        steps.append(
+            {
+                "id": "paste_snippet",
+                "text": "Paste the generated mcpServers JSON snippet into your MCP client configuration.",
+            }
+        )
+    steps.extend(extra_steps)
+    return steps
+
+
 def _handle_init(rest: list[str]) -> int:
     parser = _build_init_parser()
     args = parser.parse_args(rest)
     mem_home = resolve_memory_home(args.memory_home)
+    workspace = _resolve_default_workspace(args.workspace)
+    if not workspace.is_dir():
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Workspace directory does not exist: {workspace}",
+        )
+
+    py_exe = resolve_python_executable()
+    if not args.allow_ephemeral and _is_ephemeral_python(py_exe):
+        raise MemDockError(
+            ErrorCode.GUARD_FAILED,
+            "Detected an ephemeral uvx/cache Python environment. "
+            "Install MemDock permanently with `uv tool install git+https://github.com/<org>/MemDock` "
+            "before running `memdock init` (or pass --allow-ephemeral to override).",
+        )
+
+    existing_bindings = _load_existing_bindings(mem_home)
+    space_id = args.space_id or _derive_space_id(workspace, existing_bindings)
     norm_storage = "in_repo" if args.storage == "in-repo" else args.storage
     memory_subdir = args.memory_subdir
     if norm_storage == "in_repo" and memory_subdir is None:
         memory_subdir = ".memdock"
+    read_only = args.read_only == "true"
+
+    explicit_legacy_args = args.workspace is not None and args.space_id is not None
+    clients = _resolve_init_clients(
+        args.client,
+        workspace,
+        explicit_legacy_args=explicit_legacy_args,
+    )
+    if not clients:
+        payload = {
+            "status": "needs_client",
+            "space_id": space_id,
+            "candidates": sorted(VALID_CLIENTS),
+            "hint": "No MCP client markers found in workspace. Re-run with --client <name> (e.g. codex, claude-code, cursor, antigravity, claude-desktop, generic).",
+            "verify_command": "memdock doctor --json",
+        }
+        if args.json:
+            _emit_json(payload)
+        else:
+            _emit_text(f"NEEDS_CLIENT: {payload['hint']}\n")
+        return _EXIT_NEEDS_CLIENT
+
+    primary_client = clients[0]
+    ws_canon = canonical_path(workspace)
+    ws_key = canonical_key(ws_canon)
+    existing_match = next(
+        (
+            b
+            for b in existing_bindings
+            if isinstance(b.get("workspace"), str)
+            and canonical_key(Path(b["workspace"])) == ws_key
+        ),
+        None,
+    )
+
+    if args.dry_run:
+        planned: list[str] = ["<memory_home>/config.toml"]
+        for c in clients:
+            planned.extend(_planned_client_files(c, space_id))
+        if args.link_rules:
+            if "codex" in clients:
+                planned.append("AGENTS.md")
+            if "claude-code" in clients:
+                planned.append("CLAUDE.md")
+        payload = {
+            "status": "dry_run",
+            "space_id": space_id,
+            "storage_mode": norm_storage,
+            "memory_subdir": memory_subdir,
+            "preset": args.preset,
+            "client": primary_client,
+            "clients": clients,
+            "read_only": read_only,
+            "write_policy": args.write_policy,
+            "files_written": [],
+            "planned_files": planned,
+            "next_steps": _build_next_steps(
+                clients, link_rules=bool(args.link_rules), extra_steps=[]
+            ),
+            "verify_command": "memdock doctor --json",
+        }
+        if args.json:
+            _emit_json(payload)
+        else:
+            _emit_text(
+                f"DRY_RUN: {space_id} (clients={','.join(clients)}, storage={norm_storage}, "
+                f"planned_files={len(planned)})\n"
+            )
+        return 0
+
+    # Idempotent fast-path: same workspace and identical parameters -> already_bound.
+    all_client_files_present = all(
+        (ws_canon / rel).is_file()
+        for c in clients
+        for rel in _planned_client_files(c, space_id)
+    )
+    if (
+        existing_match is not None
+        and not args.allow_update
+        and not args.link_rules
+        and all_client_files_present
+        and str(existing_match.get("space_id", "")).lower() == space_id.lower()
+        and str(existing_match.get("storage_mode", "external")) == norm_storage
+        and existing_match.get("memory_subdir") == memory_subdir
+        and str(existing_match.get("preset", "general")) == args.preset
+        and bool(existing_match.get("read_only", True)) == read_only
+        and str(existing_match.get("client", "antigravity")) == primary_client
+    ):
+        payload = {
+            "status": "already_bound",
+            "space_id": str(existing_match["space_id"]),
+            "storage_mode": norm_storage,
+            "memory_subdir": memory_subdir,
+            "preset": args.preset,
+            "client": primary_client,
+            "clients": clients,
+            "server_name": default_server_name(str(existing_match["space_id"]), primary_client),
+            "read_only": read_only,
+            "write_policy": args.write_policy,
+            "files_written": [],
+            "next_steps": _build_next_steps(clients, link_rules=False, extra_steps=[]),
+            "verify_command": "memdock doctor --json",
+        }
+        if args.json:
+            _emit_json(payload)
+        else:
+            _emit_text(
+                f"ALREADY_BOUND: {payload['space_id']} (client={primary_client}, storage={norm_storage})\n"
+            )
+        return 0
 
     res = bind_workspace(
         memory_home=mem_home,
-        workspace=args.workspace,
-        space_id=args.space_id,
-        read_only=(args.read_only == "true"),
+        workspace=ws_canon,
+        space_id=space_id,
+        read_only=read_only,
         write_policy=args.write_policy,
         allow_update=bool(args.allow_update),
         storage_mode=norm_storage,
         memory_subdir=memory_subdir,
         preset=args.preset,
-        client=args.client,
+        client=primary_client,
         git_exclude=False if args.no_git_exclude else None,
         with_l0_guard=bool(args.with_l0_guard),
         output_path=args.output,
     )
+
+    written_paths: list[Path] = [Path(p) for p in res.get("files_written", [])]
+    notes: list[str] = list(res.get("notes", []))
+    snippet = res.get("snippet")
+
+    # Apply any additional detected/requested clients.
+    preset_obj = get_preset(args.preset)
+    for extra_client in clients[1:]:
+        extra_git_exclude = (
+            False
+            if args.no_git_exclude
+            else (
+                norm_storage == "external"
+                or extra_client in {"antigravity", "codex", "claude-code", "cursor"}
+            )
+        )
+        extra_res = apply_client_adapter(
+            client=extra_client,
+            workspace=ws_canon,
+            memory_home=mem_home,
+            space_id=space_id,
+            server_name=default_server_name(space_id, extra_client),
+            write_policy=args.write_policy,
+            read_only=read_only,
+            storage_mode=norm_storage,
+            memory_subdir=memory_subdir,
+            preset=preset_obj,
+            git_exclude=extra_git_exclude,
+            python_exe=py_exe,
+            output_path=None,
+        )
+        written_paths.extend(extra_res.files_written)
+        notes.extend(extra_res.notes)
+        if snippet is None and extra_res.snippet is not None:
+            snippet = extra_res.snippet
+
+    extra_steps: list[dict[str, str]] = []
+    if args.link_rules:
+        linked_paths, extra_steps = _link_rules_for_clients(ws_canon, clients)
+        written_paths.extend(linked_paths)
+
+    rel_written = [
+        _relativize_path(p, ws_canon, mem_home) for p in written_paths
+    ]
+    next_steps = _build_next_steps(
+        clients, link_rules=bool(args.link_rules), extra_steps=extra_steps
+    )
+
     _log(
         "INFO",
         f"Initialized space '{res['space_id']}' "
-        f"(client={res['client']}, storage={res['storage_mode']}, "
+        f"(clients={','.join(clients)}, storage={res['storage_mode']}, "
         f"read_only={res['read_only']}, write_policy={res['write_policy']}).",
     )
+
     if args.json:
-        _emit_json(res)
+        json_payload: dict[str, Any] = {
+            "status": "bound",
+            "space_id": res["space_id"],
+            "storage_mode": res["storage_mode"],
+            "memory_subdir": res["memory_subdir"],
+            "preset": res["preset"],
+            "client": primary_client,
+            "clients": clients,
+            "plugin_name": res["plugin_name"],
+            "server_name": res["server_name"],
+            "read_only": res["read_only"],
+            "global_read_only": res["global_read_only"],
+            "write_policy": res["write_policy"],
+            "git_exclude_updated": res["git_exclude_updated"],
+            "snippet": snippet,
+            "notes": notes,
+            "files_written": rel_written,
+            "next_steps": next_steps,
+            "verify_command": "memdock doctor --json",
+        }
+        _emit_json(json_payload)
     else:
         lines = [
             f"INITIALIZED: {res['space_id']} -> {res['server_name']} "
-            f"(client={res['client']}, storage={res['storage_mode']}, "
+            f"(clients={','.join(clients)}, storage={res['storage_mode']}, "
             f"read_only={res['read_only']}, write_policy={res['write_policy']})",
             f"SPACE_ROOT: {res['space_root']}",
             "SAFETY: Every write creates a pre-write snapshot in private/backups/ and deletes move to private/trash/ (recoverable via `memdock backups` / `memdock trash`).",
         ]
-        for note in res.get("notes", []):
+        for note in notes:
             lines.append(f"NOTE: {note}")
-        if res.get("snippet"):
-            lines.append(str(res["snippet"]).rstrip("\n"))
+        for step in next_steps:
+            lines.append(f"NEXT: {step['text']}")
+        if snippet:
+            lines.append(str(snippet).rstrip("\n"))
         _emit_text("\n".join(lines) + "\n")
     return 0
 
@@ -256,11 +773,13 @@ def _handle_import(rest: list[str]) -> int:
             target_dir,
             space_id=space_id,
             dry_run=bool(args.dry_run),
+            allow_secrets=bool(args.allow_secrets),
         )
         _log(
             "INFO",
             f"Legacy import complete (dry_run={report['dry_run']}): "
-            f"staged={report['staged_card_count']}, verified={report['verified']}.",
+            f"staged={report['staged_card_count']}, secrets_skipped={report.get('skipped_secrets', 0)}, "
+            f"verified={report['verified']}.",
         )
     else:
         if not args.space_id:
@@ -279,12 +798,13 @@ def _handle_import(rest: list[str]) -> int:
             space_id=args.space_id,
             target_layer=args.target_layer,
             dry_run=bool(args.dry_run),
+            allow_secrets=bool(args.allow_secrets),
         )
         _log(
             "INFO",
             f"{args.import_from.capitalize()} import complete (dry_run={report['dry_run']}): "
             f"imported={report['imported_count']}, skipped={report['skipped_count']}, "
-            f"warnings={report['warning_count']}.",
+            f"secrets_skipped={report['skipped_secrets']}, warnings={report['warning_count']}.",
         )
 
     if args.json:

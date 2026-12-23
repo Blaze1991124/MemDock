@@ -12,9 +12,11 @@ from memdock.cards import (
     Card,
     load_card,
     scan_space_cards,
+    strip_private_blocks,
 )
 from memdock.config import HubConfig
 from memdock.errors import ErrorCode, MemDockError
+from memdock.secret_scan import redact_text
 from memdock.security import assert_within_root
 
 _VALID_LAYERS: frozenset[str] = frozenset({"L0", "L1", "L2"})
@@ -203,7 +205,8 @@ def _build_snippet(
     tokens: list[str],
     body_matched: bool,
 ) -> str:
-    body_single = " ".join(card.body.split())
+    sanitized_body = redact_text(strip_private_blocks(card.body))
+    body_single = " ".join(sanitized_body.split())
     if not body_single:
         return truncate_lead(" ".join(card.title.split()))
 

@@ -13,6 +13,7 @@ from typing import Any
 from memdock.cards import Card, scan_space_cards
 from memdock.config import HubConfig, canonical_key
 from memdock.errors import ErrorCode, MemDockError
+from memdock.secret_scan import format_findings, scan_card_text
 from memdock.frontmatter import compute_version, parse_document, render_new_card
 from memdock.index import (
     IndexBackend,
@@ -954,6 +955,14 @@ class ProfileStore:
                 updated=date.today().isoformat(),
                 title=orig_title,
             )
+            secret_findings = scan_card_text(new_bytes.decode("utf-8", errors="replace"))
+            if secret_findings:
+                raise MemDockError(
+                    ErrorCode.SECRET_DETECTED,
+                    "Potential credential detected in profile; write rejected. "
+                    f"Findings: {format_findings(secret_findings)}. "
+                    "Remove the credential or reference it by environment variable name instead.",
+                )
             atomic_write_with_backup(
                 self.config.memory_home,
                 target_path,
