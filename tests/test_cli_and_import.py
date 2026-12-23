@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 import pytest
 
-from memdock import cli
+from memdock import __version__, cli
 from memdock.cards import scan_space_cards
 from memdock.config import load_config
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def _run_cli_json(
@@ -352,3 +355,170 @@ def test_memdock_cli_delegates_admin_and_legacy_import(
     assert leg["staged_card_count"] == 1
     assert leg["verified"] is True
     assert (legacy_target / "L1" / "fact.md").is_file()
+
+
+def test_memdock_version_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    for flag in ("--version", "-V"):
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main([flag])
+        assert exc_info.value.code == 0
+        out = capsys.readouterr().out.strip()
+        assert out == f"memdock {__version__}"
+
+
+def test_memdock_cli_lang_option_on_init_bind_and_curate(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "memory_home"
+    ws_init = tmp_path / "init_ws"
+    ws_init.mkdir()
+    ws_bind = tmp_path / "bind_ws"
+    ws_bind.mkdir()
+    ws_cur = tmp_path / "cur_ws"
+    ws_cur.mkdir()
+    repo_root = Path(__file__).resolve().parent.parent
+
+    # init default -> English
+    code, _ = _run_cli_json(
+        [
+            "init",
+            "--workspace",
+            str(ws_init),
+            "--space-id",
+            "init-demo",
+            "--memory-home",
+            str(home),
+            "--client",
+            "codex",
+            "--json",
+        ],
+        capsys,
+    )
+    assert code == 0
+    en_rules = (ws_init / ".codex" / "memdock-rules.md").read_text(encoding="utf-8")
+    assert _CJK_RE.search(en_rules) is None
+    assert "Card Authoring Conventions" in en_rules
+
+    # init --allow-update --lang zh -> Chinese
+    code, _ = _run_cli_json(
+        [
+            "init",
+            "--workspace",
+            str(ws_init),
+            "--space-id",
+            "init-demo",
+            "--memory-home",
+            str(home),
+            "--client",
+            "codex",
+            "--lang",
+            "zh",
+            "--allow-update",
+            "--json",
+        ],
+        capsys,
+    )
+    assert code == 0
+    zh_rules = (ws_init / ".codex" / "memdock-rules.md").read_text(encoding="utf-8")
+    assert _CJK_RE.search(zh_rules) is not None
+    assert "写卡规范" in zh_rules
+
+    # bind default -> English; bind --lang zh -> Chinese
+    code, _ = _run_cli_json(
+        [
+            "bind",
+            "--workspace",
+            str(ws_bind),
+            "--space-id",
+            "bind-demo",
+            "--memory-home",
+            str(home),
+            "--client",
+            "claude-code",
+            "--json",
+        ],
+        capsys,
+    )
+    assert code == 0
+    bind_en = (ws_bind / ".memdock-rules.md").read_text(encoding="utf-8")
+    assert _CJK_RE.search(bind_en) is None
+
+    code, _ = _run_cli_json(
+        [
+            "bind",
+            "--workspace",
+            str(ws_bind),
+            "--space-id",
+            "bind-demo",
+            "--memory-home",
+            str(home),
+            "--client",
+            "claude-code",
+            "--lang",
+            "zh",
+            "--allow-update",
+            "--json",
+        ],
+        capsys,
+    )
+    assert code == 0
+    bind_zh = (ws_bind / ".memdock-rules.md").read_text(encoding="utf-8")
+    assert _CJK_RE.search(bind_zh) is not None
+    assert "核心操作规则" in bind_zh
+
+    # curate default -> English; curate --lang zh -> Chinese
+    code, _ = _run_cli_json(
+        [
+            "curate",
+            "--workspace",
+            str(ws_cur),
+            "--allowed-spaces",
+            "init-demo",
+            "--memory-home",
+            str(home),
+            "--memdock-repo",
+            str(repo_root),
+            "--json",
+        ],
+        capsys,
+    )
+    assert code == 0
+    cur_en = (
+        ws_cur / ".agents" / "plugins" / "memory-hub-curation" / "rules" / "AGENTS.md"
+    ).read_text(encoding="utf-8")
+    assert _CJK_RE.search(cur_en) is None
+    assert "user_profile" in cur_en
+
+    code, _ = _run_cli_json(
+        [
+            "curate",
+            "--workspace",
+            str(ws_cur),
+            "--allowed-spaces",
+            "init-demo",
+            "--memory-home",
+            str(home),
+            "--memdock-repo",
+            str(repo_root),
+            "--lang",
+            "zh",
+            "--json",
+        ],
+        capsys,
+    )
+    assert code == 0
+    cur_zh = (
+        ws_cur / ".agents" / "plugins" / "memory-hub-curation" / "rules" / "AGENTS.md"
+    ).read_text(encoding="utf-8")
+    assert _CJK_RE.search(cur_zh) is not None
+    assert "画像整理会话规则" in cur_zh
+
+    # doctor and verify both pass
+    doc_code, doc = _run_cli_json(["doctor", "--memory-home", str(home), "--json"], capsys)
+    assert doc_code == 0
+    assert doc["healthy"] is True
+
+    ver_code, ver = _run_cli_json(["verify", "--memory-home", str(home), "--json"], capsys)
+    assert ver_code == 0
+    assert ver["aligned"] is True

@@ -18,6 +18,17 @@ class SpacePreset:
     guidance_en: str
     guidance_zh: str
 
+    def guidance(self, lang: str = "en") -> str:
+        """Return preset guidance text for the requested language ('en' or 'zh')."""
+        if lang == "en":
+            return self.guidance_en
+        if lang == "zh":
+            return self.guidance_zh
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Invalid lang '{lang}'. Expected one of: en, zh.",
+        )
+
 
 _PRESET_LIST: tuple[SpacePreset, ...] = (
     SpacePreset(

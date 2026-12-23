@@ -1,6 +1,6 @@
 # MemDock 操作手册（V1.6 开源通用版）
 
-本手册说明 `MemDock` V1.6（包版本 `0.3.0`）的统一 CLI（`memdock`）、双存储模式（`external` / `in_repo`）、写入前密钥扫描护栏（`SECRET_DETECTED`）、私密判断与段落级隐私块防外泄护栏（`visibility` / `<private>`）、章节行号溯源与 `ToolAnnotations`、内置空间预设包（Space Presets）、多客户端接入适配器（`antigravity`、`codex`、`claude-desktop`、`claude-code`、`cursor`、`generic`）、Markdown / Obsidian 笔记导入，以及离线运维恢复命令（`doctor` / `trash` / `backups` / `unlock` / `unfreeze`）。
+本手册说明 `MemDock` V1.6（包版本 `0.3.1`）的统一 CLI（`memdock`）、双存储模式（`external` / `in_repo`）、写入前密钥扫描护栏（`SECRET_DETECTED`）、私密判断与段落级隐私块防外泄护栏（`visibility` / `<private>`）、章节行号溯源与 `ToolAnnotations`、内置空间预设包（Space Presets）、多客户端接入适配器（`antigravity`、`codex`、`claude-desktop`、`claude-code`、`cursor`、`generic`）、Markdown / Obsidian 笔记导入，以及离线运维恢复命令（`doctor` / `trash` / `backups` / `unlock` / `unfreeze`）。
 
 > **核心安全边界**：
 > 1. 所有运行期状态（`private/locks/`、`private/backups/`、`private/trash/`）与跨项目顶层画像（`user/profile.md`）始终存放在外部 `<MEMORY_HOME>`（默认 `~/.memdock`），绝不写入项目 Git 仓。
@@ -36,9 +36,10 @@ uv run memdock bench --card-count 154 --repeats 40 --json
 
 | 子命令 | 用途 |
 | --- | --- |
-| `memdock init` | 60 秒零配置初始化工作区绑定（自动解析 Git 根目录、`space_id` 与工作区客户端标记；未检测到客户端时返回退出码 `3` 与 `needs_client`；默认 `--storage external --preset general --read-only false --write-policy ask_delete_only`；支持 `--dry-run`、`--link-rules`、`--allow-ephemeral`） |
-| `memdock bind` | 兼容 V1.3 保守默认的工作区绑定（默认 `--client antigravity --read-only true`） |
-| `memdock curate` | 生成专用 `profile_curation` 画像整理工作区配置（不改 `config.toml`） |
+| `memdock --version` / `-V` | 输出当前 `memdock` 版本号（读取包元数据 `memdock.__version__`） |
+| `memdock init` | 60 秒零配置初始化工作区绑定（自动解析 Git 根目录、`space_id` 与工作区客户端标记；未检测到客户端时返回退出码 `3` 与 `needs_client`；默认 `--storage external --preset general --read-only false --write-policy ask_delete_only --lang en`；支持 `--dry-run`、`--link-rules`、`--allow-ephemeral`、`--lang zh`） |
+| `memdock bind` | 兼容 V1.3 保守默认的工作区绑定（默认 `--client antigravity --read-only true --lang en`，支持 `--lang zh`） |
+| `memdock curate` | 生成专用 `profile_curation` 画像整理工作区配置（不改 `config.toml`；默认 `--lang en`，支持 `--lang zh`） |
 | `memdock verify` | 校验所有已绑定工作区的配置与客户端对齐状态 |
 | `memdock doctor` | 离线健康诊断（`config.toml`、读写闸、`FROZEN`、锁文件、回收站/备份计数与客户端对齐） |
 | `memdock trash list\|restore` | 查看与恢复 `private/trash/` 中软删除的卡片 |
@@ -164,6 +165,8 @@ uv run memdock curate \
   --json
 ```
 
+> **规则文件语言**：`memdock init` / `memdock bind` / `memdock curate` 生成的工作区规则文件默认使用英文（`--lang en`）；传 `--lang zh` 可输出中文规则。
+>
 > **非 Antigravity 宿主审批说明**：Codex CLI、Claude Code、Cursor、Claude Desktop 由宿主原生 MCP 工具确认机制 + MemDock 服务端的 `private/backups/` 写前快照、`private/trash/` 可恢复回收站与 `base_version` 乐观锁共同兜底。
 
 ---

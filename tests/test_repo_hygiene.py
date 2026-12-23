@@ -65,7 +65,14 @@ def _iter_public_files() -> list[Path]:
             if path.resolve() == THIS_FILE:
                 continue
             targets.append(path)
-    for root_doc in ("README.md", "AGENTS.md"):
+    for root_doc in (
+        "README.md",
+        "README.zh-CN.md",
+        "AGENTS.md",
+        "SECURITY.md",
+        "CONTRIBUTING.md",
+        "CHANGELOG.md",
+    ):
         doc_path = REPO_ROOT / root_doc
         if doc_path.is_file():
             targets.append(doc_path)
@@ -91,6 +98,14 @@ def test_oss_files_exist_and_valid() -> None:
     assert "external" in readme_text
     assert "in_repo" in readme_text or "in-repo" in readme_text
     assert "Apache" in readme_text
+
+    readme_zh = REPO_ROOT / "README.zh-CN.md"
+    assert readme_zh.is_file(), "Missing README.zh-CN.md at repository root"
+    readme_zh_text = _read_utf8_no_bom(readme_zh)
+    assert len(readme_zh_text.strip()) > 200
+    assert "external" in readme_zh_text
+    assert "in_repo" in readme_zh_text or "in-repo" in readme_zh_text
+    assert "Apache" in readme_zh_text
 
     license_file = REPO_ROOT / "LICENSE"
     assert license_file.is_file(), "Missing LICENSE at repository root"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tomllib
@@ -495,6 +496,10 @@ def test_templates_valid_json_and_toml() -> None:
     for b in bindings:
         assert b["read_only"] is True
         assert "<" in b["workspace"] and ">" in b["workspace"]
+        assert b["storage_mode"] in {"external", "in_repo"}
+        assert "preset" in b
+        assert "client" in b
+    assert any(b.get("storage_mode") == "in_repo" and b.get("memory_subdir") == ".memdock" for b in bindings)
     for option_name in ("allowed_extra_fields", "guard_command", "guard_timeout_seconds"):
         assert option_name in cfg_raw
 
@@ -521,10 +526,14 @@ def test_templates_valid_json_and_toml() -> None:
     assert '--write-policy "ask_all"' in pre_tool["hooks"][0]["command"]
     assert pre_tool["hooks"][0]["timeout"] == 10
 
+    cjk_re = re.compile(r"[\u4e00-\u9fff]")
     ws_rules = (ws_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
-    for idx in range(1, 11):
+    assert cjk_re.search(ws_rules) is None
+    for idx in range(1, 12):
         assert f"{idx}." in ws_rules
-    assert "diff" in ws_rules.lower() or "差异" in ws_rules
+    assert "diff" in ws_rules.lower()
+    assert "Card Authoring Conventions" in ws_rules
+    assert "SECRET_DETECTED" in ws_rules
 
     # Curation plugin checks.
     cur_dir = TEMPLATES_DIR / "curation-plugin"
@@ -548,8 +557,9 @@ def test_templates_valid_json_and_toml() -> None:
     assert cur_pre["hooks"][0]["timeout"] == 10
 
     cur_rules = (cur_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+    assert cjk_re.search(cur_rules) is None
     assert "user_profile" in cur_rules
-    assert "差异" in cur_rules or "diff" in cur_rules.lower()
+    assert "diff" in cur_rules.lower()
 
 
 def test_work_l0_guard_fenced_code_blocks(sandbox_home: SandboxEnv) -> None:

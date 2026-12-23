@@ -74,3 +74,21 @@
 | **F5** | Agent 引导与写入格式自描述 | `tests/test_v16_features.py` | MCP 握手下发路径无关 `instructions`；`mem_write.changes` 声明核心字段与枚举；非法字段与状态值报错直接列出合法名单；规则文件新增“写卡规范”并同步模板。 |
 | **F6** | Agent 友好的零配置安装部署 | `tests/test_v16_features.py` | `memdock init` 自动推导 Git 根目录、`space_id` 与多客户端标记，无信号返回退出码 `3`（`needs_client`），支持 `--dry-run`、重复执行幂等 `already_bound`、`--link-rules`、临时 `uvx` 缓存环境拦截与相对路径 JSON 输出；新增 `docs/INSTALL_FOR_AGENTS.md` 与 `README.md` 快速引导。 |
 | **H1/H2** | 依赖下限与版本统一 & 仓库卫生 | `tests/test_v16_features.py` + `tests/test_repo_hygiene.py`（2 passed） | `pyproject.toml` 声明 `mcp>=2.4.0,<3`、`version = "0.3.0"`，`_SERVER_VERSION` 与 `__version__` 统一读取包元数据；全部新增代码、测试与文档通过 `test_repo_hygiene.py`。 |
+
+---
+
+## 5. `0.3.1` 开源增长与发布就绪验收记录
+
+- **日期**：2026-12-23
+- **版本**：`0.3.1`（运行期依赖保持仅 `mcp>=2.4.0,<3`；零新增第三方依赖）
+- **环境刷新**：`uv sync --dev` → `memdock==0.3.0` 升级至 `memdock==0.3.1`（退出码 `0`）
+- **CLI 版本校验**：`uv run --no-sync memdock --version` → `memdock 0.3.1`（退出码 `0`）
+- **全量回归**：`uv run --no-sync pytest -v`（`PYTHONUTF8=1`）→ **141 passed in 28.91s**（0 failed，0 warnings）
+- **构建产物**：`uv build` → 成功生成 `dist\memdock-0.3.1.tar.gz` 与 `dist\memdock-0.3.1-py3-none-any.whl`（退出码 `0`，零元数据警告）
+
+| 迭代项 | 验证内容 | 结论 |
+| --- | --- | --- |
+| **规则默认英文化（`--lang`）** | `memdock init` / `bind` / `curate` 默认 `--lang en`（输出无 CJK 字符），`--lang zh` 保留完整中文规则；英文主模板与 `doctor`/`verify` 对齐 | **通过**：`tests/test_adapters.py`、`tests/test_hooks_and_templates.py`、`tests/test_cli_and_import.py`、`tests/test_v16_features.py` |
+| **README 中英拆分** | 英文首页 `README.md`（仅顶部切换链接含 `简体中文`）+ 中文镜像 `README.zh-CN.md` | **通过**：`tests/test_repo_hygiene.py` |
+| **PyPI 元数据与发布流** | PEP 639 `license = "Apache-2.0"`、`license-files`、`keywords`、`classifiers`、`[project.urls]`、`.github/workflows/release.yml`、`templates/config.example.toml` | **通过**：`uv build`、`tests/test_hooks_and_templates.py` |
+| **社区基建与版本同步** | `SECURITY.md`、`CONTRIBUTING.md`、`CHANGELOG.md`、Issue/PR 模板、`docs/MANUAL.md`、`AGENTS.md` | **通过**：`tests/test_repo_hygiene.py`、`tests/test_bundled_sync.py` |

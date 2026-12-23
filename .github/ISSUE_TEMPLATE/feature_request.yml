@@ -1,0 +1,33 @@
+name: Feature request
+description: Propose a new feature or improvement for MemDock
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        MemDock prioritizes local-first simplicity, zero heavy dependencies, fail-closed safety, and a minimal 3-tool MCP surface.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or pain point does this address?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the CLI, adapter, preset, or behavior you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you tried or considered.
+    validations:
+      required: false

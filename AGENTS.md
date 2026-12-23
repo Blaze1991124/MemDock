@@ -4,7 +4,7 @@ For repository developers and coding agents modifying MemDock source code. For e
 
 ## Architecture & Security Invariants
 
-Core package lives under `src/memdock/` (version `0.3.0` in `pyproject.toml`):
+Core package lives under `src/memdock/` (version `0.3.1` in `pyproject.toml`):
 
 - **MCP & retrieval**: `server.py` (stdio MCP server, `ToolAnnotations`, handshake `instructions`), `index.py` (`mtime`-cached search & snippet redaction), `cards.py` (`L0`/`L1`/`L2` parsing, line ranges, `<private>` blocks, `same_space_refs`), `frontmatter.py`.
 - **Write safety & guards**: `writer.py` (`FileLock`, `FROZEN` sentinel, atomic writes, pre-write backups, recoverable trash, cross-device safe move), `secret_scan.py` (pure-stdlib pre-write credential scanner), `guards.py`, `security.py`, `errors.py`.
@@ -59,7 +59,7 @@ uv run pytest tests/test_repo_hygiene.py tests/test_bundled_sync.py -v
 
 When changing CLI flags, exit codes, default behaviors, config fields, MCP tool schemas, or safety rules, review and update:
 
-- `README.md` (bilingual overview, quickstart, CLI examples)
+- `README.md` / `README.zh-CN.md` (English homepage & Chinese mirror, quickstart, CLI examples)
 - `docs/MANUAL.md` (full operator manual & exit codes)
 - `docs/INSTALL_FOR_AGENTS.md` (agent installation runbook)
 - `templates/` (when rule text, hook behavior, or plugin layout changes)

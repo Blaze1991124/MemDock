@@ -7,8 +7,13 @@ from pathlib import Path
 import re
 import tomllib
 
+import pytest
+
 from memdock.adapters import ensure_git_exclude
-from memdock.bind import bind_workspace, verify_bindings
+from memdock.bind import bind_curation_workspace, bind_workspace, verify_bindings
+from memdock.errors import ErrorCode, MemDockError
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def test_ensure_git_exclude_standard_repo_and_idempotency(tmp_path: Path) -> None:
@@ -130,10 +135,12 @@ def test_codex_adapter_writes_and_merges_config_toml_and_verifies(tmp_path: Path
     assert parsed2["mcp_servers"]["other"]["command"] == "node"
     assert parsed2["mcp_servers"][server_name] == srv
 
-    # Rules file exists and includes private-judgment anti-leak guidance
+    # Rules file exists, defaults to English (no CJK), and includes private-judgment anti-leak guidance
     rules_path = ws / ".codex" / "memdock-rules.md"
     assert rules_path.is_file()
     rules_text = rules_path.read_text(encoding="utf-8")
+    assert _CJK_RE.search(rules_text) is None
+    assert "Card Authoring Conventions" in rules_text
     assert "private" in rules_text.lower()
     assert server_name in rules_text
 
@@ -314,3 +321,77 @@ def test_ensure_git_exclude_incremental_merge_and_multi_client_verify(tmp_path: 
     assert any("missing_cursor_server" in item["issue"] for item in ver_bad["issues"])
     cursor_mcp.write_text(orig_cursor, encoding="utf-8")
     assert verify_bindings(mem_home)["aligned"] is True
+
+
+def test_rules_language_default_en_and_zh_override(tmp_path: Path) -> None:
+    mem_home = tmp_path / "MemoryHome"
+    repo_root = Path(__file__).resolve().parent.parent
+
+    # Default (en) across file-writing clients contains zero CJK characters
+    ws_en = tmp_path / "EnMultiWS"
+    (ws_en / ".git" / "info").mkdir(parents=True)
+    bind_workspace(
+        mem_home,
+        ws_en,
+        "en-demo",
+        clients=["antigravity", "codex", "claude-code", "cursor"],
+        read_only=False,
+    )
+    en_rule_files = [
+        ws_en / ".agents" / "plugins" / "memory-hub-en-demo" / "rules" / "AGENTS.md",
+        ws_en / ".codex" / "memdock-rules.md",
+        ws_en / ".memdock-rules.md",
+        ws_en / ".cursor" / "rules" / "memdock.mdc",
+    ]
+    for path in en_rule_files:
+        text = path.read_text(encoding="utf-8")
+        assert _CJK_RE.search(text) is None, f"Unexpected CJK characters in {path}"
+        assert "Card Authoring Conventions" in text
+        assert "SECRET_DETECTED" in text
+
+    # Explicit lang="zh" generates Chinese rules and stays aligned
+    ws_zh = tmp_path / "ZhWS"
+    (ws_zh / ".git" / "info").mkdir(parents=True)
+    bind_workspace(
+        mem_home,
+        ws_zh,
+        "zh-demo",
+        clients=["codex", "cursor"],
+        read_only=False,
+        lang="zh",
+    )
+    zh_codex = (ws_zh / ".codex" / "memdock-rules.md").read_text(encoding="utf-8")
+    zh_cursor = (ws_zh / ".cursor" / "rules" / "memdock.mdc").read_text(encoding="utf-8")
+    for text in (zh_codex, zh_cursor):
+        assert _CJK_RE.search(text) is not None
+        assert "核心操作规则" in text
+        assert "写卡规范" in text
+        assert "SECRET_DETECTED" in text
+
+    # Curation rules respect lang default "en" and explicit "zh"
+    ws_cur_en = tmp_path / "CurateEnWS"
+    ws_cur_en.mkdir()
+    bind_curation_workspace(mem_home, ws_cur_en, ["en-demo"], memdock_repo=repo_root)
+    cur_en_text = (
+        ws_cur_en / ".agents" / "plugins" / "memory-hub-curation" / "rules" / "AGENTS.md"
+    ).read_text(encoding="utf-8")
+    assert _CJK_RE.search(cur_en_text) is None
+    assert "user_profile" in cur_en_text
+    assert "diff" in cur_en_text.lower()
+
+    ws_cur_zh = tmp_path / "CurateZhWS"
+    ws_cur_zh.mkdir()
+    bind_curation_workspace(mem_home, ws_cur_zh, ["zh-demo"], memdock_repo=repo_root, lang="zh")
+    cur_zh_text = (
+        ws_cur_zh / ".agents" / "plugins" / "memory-hub-curation" / "rules" / "AGENTS.md"
+    ).read_text(encoding="utf-8")
+    assert _CJK_RE.search(cur_zh_text) is not None
+    assert "画像整理会话规则" in cur_zh_text
+    assert "user_profile" in cur_zh_text
+
+    # Invalid language fails closed
+    with pytest.raises(MemDockError) as exc_info:
+        bind_workspace(mem_home, ws_en, "en-demo", allow_update=True, lang="fr")
+    assert exc_info.value.code == ErrorCode.INVALID_ARGUMENT
+
+    assert verify_bindings(mem_home) == {"aligned": True, "bindings_checked": 2, "issues": []}

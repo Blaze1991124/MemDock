@@ -1,38 +1,59 @@
-# MemDock example configuration (Memory Hub V1.3)
+# MemDock example configuration (V1.6 contract; backward-compatible with V1.3/V1.5)
 # Copy this file to <MEMORY_HOME>/config.toml and replace placeholder paths.
 #
 # Double-gate write protection:
 #   Writing is allowed ONLY when BOTH top-level `read_only = false` AND the
 #   target `[profile]` or `[[bindings]]` entry has `read_only = false`
 #   (and the host enables verified per-call write approval).
+#
+# Storage modes:
+#   - `external` (default): cards live in <MEMORY_HOME>/spaces/<space_id>/ (zero Git pollution)
+#   - `in_repo`: cards live in <workspace>/<memory_subdir>/ (default ".memdock")
+#   Note: private/{locks,backups,trash} and user/profile.md ALWAYS remain external
+#   under <MEMORY_HOME>, even when storage_mode = "in_repo".
 
 read_only = true
 
 [profile]
 read_only = true
 
+# Example 1: Team Git repo using external storage (default)
 [[bindings]]
 workspace = "<WORK_WORKSPACE_ROOT>"
 space_id = "work"
 read_only = true
-# Optional space-specific writable frontmatter fields (example):
-# allowed_extra_fields = ["project", "scope_id", "owner", "review_due", "fact_status", "evidence_status", "authority"]
-# Optional fail-closed external guard command (example):
-# guard_command = ["python", "<MEMDOCK_REPO_PATH>/templates/guards/work_l0_guard.py"]
+storage_mode = "external"
+preset = "work-projects"
+client = "claude-code"
+# Optional: bind multiple clients to the same workspace (first entry matches `client`)
+# clients = ["claude-code", "cursor"]
+# Optional space-specific writable frontmatter fields (expanded automatically from preset at init/bind time):
+# allowed_extra_fields = ["project", "scope_type", "scope_id", "project_id", "owner", "review_due", "fact_status", "evidence_status", "authority", "closed_at", "closure_evidence", "support_trigger", "superseded_by"]
+# Optional fail-closed external guard command:
+# guard_command = ["python", "<MEMORY_HOME>/guards/work_l0_guard.py"]
 # guard_timeout_seconds = 10
 
+# Example 2: Personal private repo using in_repo storage
 [[bindings]]
 workspace = "<FAMILY_WORKSPACE_ROOT>"
 space_id = "family"
 read_only = true
-# allowed_extra_fields = []
+storage_mode = "in_repo"
+memory_subdir = ".memdock"
+preset = "personal-life"
+client = "codex"
+# allowed_extra_fields = ["category", "person", "event_date"]
 # guard_command = ["python", "<PATH_TO_OPTIONAL_GUARD>"]
 # guard_timeout_seconds = 10
 
+# Example 3: Research workspace using external storage and Antigravity client
 [[bindings]]
 workspace = "<INVESTING_WORKSPACE_ROOT>"
 space_id = "investing"
 read_only = true
-# allowed_extra_fields = []
+storage_mode = "external"
+preset = "investing"
+client = "antigravity"
+# allowed_extra_fields = ["ticker", "thesis_status", "horizon", "risk_level"]
 # guard_command = ["python", "<PATH_TO_OPTIONAL_GUARD>"]
 # guard_timeout_seconds = 10

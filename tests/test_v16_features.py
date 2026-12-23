@@ -83,8 +83,8 @@ async def _in_process_session(
 
 
 def test_version_matches_package_metadata() -> None:
-    assert __version__ == "0.3.0"
-    assert _SERVER_VERSION == "0.3.0"
+    assert __version__ == "0.3.1"
+    assert _SERVER_VERSION == "0.3.1"
 
 
 # ---------------------------------------------------------------------------
@@ -634,9 +634,29 @@ def test_cursor_rules_has_authoring_conventions_and_single_always_apply(
     )
     mdc = (ws / ".cursor" / "rules" / "memdock.mdc").read_text(encoding="utf-8")
     assert mdc.count("alwaysApply: true") == 1
-    assert "写卡规范" in mdc
+    assert "Card Authoring Conventions" in mdc
     assert "SECRET_DETECTED" in mdc
     assert "<private>" in mdc
+
+    apply_client_adapter(
+        client="cursor",
+        workspace=ws,
+        memory_home=home,
+        space_id="demo",
+        server_name="memdock-demo",
+        write_policy="ask_delete_only",
+        read_only=False,
+        storage_mode="external",
+        memory_subdir=None,
+        preset=get_preset("general"),
+        git_exclude=False,
+        lang="zh",
+    )
+    mdc_zh = (ws / ".cursor" / "rules" / "memdock.mdc").read_text(encoding="utf-8")
+    assert mdc_zh.count("alwaysApply: true") == 1
+    assert "写卡规范" in mdc_zh
+    assert "SECRET_DETECTED" in mdc_zh
+    assert "<private>" in mdc_zh
 
 
 # ---------------------------------------------------------------------------

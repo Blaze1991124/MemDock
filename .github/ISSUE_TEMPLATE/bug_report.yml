@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a bug, regression, or unexpected behavior in MemDock
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** include secrets, tokens, personal paths, or private memory card contents in this issue.
+        For security vulnerabilities, use GitHub Security Advisories (see `SECURITY.md`).
+
+  - type: input
+    id: version
+    attributes:
+      label: MemDock version
+      description: Output of `memdock --version`
+      placeholder: "memdock 0.3.1"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, and MCP client (e.g., Claude Code, Cursor, Codex, Antigravity)
+      placeholder: "macOS 15 / Python 3.12 / Claude Code"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and any relevant error code (e.g., SECRET_DETECTED, GUARD_FAILED).
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands or tool calls to reproduce the issue.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen instead.
+    validations:
+      required: true

@@ -19,9 +19,9 @@ Thumbs.db
 *.log
 *.tmp
 
-# Local personal helper scripts
+# Local helper scripts
 sync.bat
 
-# Archived internal early drafts (kept locally, excluded from public repo)
+# Local archives
 docs/archive/
 

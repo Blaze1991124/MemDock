@@ -13,11 +13,13 @@ import sys
 import tomllib
 from typing import Any
 
+from memdock import __version__
 from memdock import admin as admin_mod
 from memdock import benchmark as benchmark_mod
 from memdock import bind as bind_mod
 from memdock import server as server_mod
 from memdock.adapters import (
+    VALID_LANGS,
     default_server_name,
     resolve_python_executable,
 )
@@ -128,6 +130,12 @@ def _build_init_parser() -> argparse.ArgumentParser:
         help="Start space in read-only mode (default: false).",
     )
     parser.add_argument(
+        "--lang",
+        choices=VALID_LANGS,
+        default="en",
+        help="Language for generated workspace rule files (default: en).",
+    )
+    parser.add_argument(
         "--with-l0-guard",
         action="store_true",
         help="Install and enable the bundled work_l0_guard.py for this space.",
@@ -226,6 +234,12 @@ def _build_top_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="memdock",
         description="MemDock — Local-first MCP personal memory hub and context overlay for AI agents.",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Initialize a workspace binding with out-of-the-box defaults.")
@@ -667,6 +681,7 @@ def _handle_init(rest: list[str]) -> int:
         client=primary_client,
         clients=clients,
         git_exclude=False if args.no_git_exclude else None,
+        lang=args.lang,
         with_l0_guard=bool(args.with_l0_guard),
         output_path=args.output,
     )
@@ -794,7 +809,7 @@ def _handle_import(rest: list[str]) -> int:
 def main(argv: list[str] | None = None) -> int:
     """Unified CLI entry point for `memdock`."""
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    if not raw_argv or raw_argv[0] in {"-h", "--help"}:
+    if not raw_argv or raw_argv[0] in {"-h", "--help", "-V", "--version"}:
         _build_top_parser().parse_args(raw_argv)
         return 0
 
