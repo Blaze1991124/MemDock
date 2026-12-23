@@ -187,19 +187,29 @@ async def _stdio_subproc_client(
 
 
 def test_parse_root_uri_handles_windows_and_encoding() -> None:
-    expected = Path(r"C:\Users\Alice Smith\My Project")
-    win_path = parse_root_uri("file:///C:/Users/Alice%20Smith/My%20Project")
-    assert win_path == expected
-    assert win_path.is_absolute()
-    assert canonical_key(win_path) == canonical_key(expected)
+    if os.name == "nt":
+        expected = Path(r"C:\Users\Alice Smith\My Project")
+        win_path = parse_root_uri("file:///C:/Users/Alice%20Smith/My%20Project")
+        assert win_path == expected
+        assert win_path.is_absolute()
+        assert canonical_key(win_path) == canonical_key(expected)
 
-    encoded_drive_upper = parse_root_uri("file:///c%3A/Users/Alice%20Smith/My%20Project")
-    assert encoded_drive_upper.is_absolute()
-    assert canonical_key(encoded_drive_upper) == canonical_key(expected)
+        encoded_drive_upper = parse_root_uri("file:///c%3A/Users/Alice%20Smith/My%20Project")
+        assert encoded_drive_upper.is_absolute()
+        assert canonical_key(encoded_drive_upper) == canonical_key(expected)
 
-    encoded_drive_lower = parse_root_uri("file:///C%3a/Users/Alice%20Smith/My%20Project")
-    assert encoded_drive_lower.is_absolute()
-    assert canonical_key(encoded_drive_lower) == canonical_key(expected)
+        encoded_drive_lower = parse_root_uri("file:///C%3a/Users/Alice%20Smith/My%20Project")
+        assert encoded_drive_lower.is_absolute()
+        assert canonical_key(encoded_drive_lower) == canonical_key(expected)
+    else:
+        expected = Path("/Users/Alice Smith/My Project")
+        posix_path = parse_root_uri("file:///Users/Alice%20Smith/My%20Project")
+        assert posix_path == expected
+        assert posix_path.is_absolute()
+        assert canonical_key(posix_path) == canonical_key(expected)
+
+        localhost_path = parse_root_uri("file://localhost/Users/Alice%20Smith/My%20Project")
+        assert localhost_path == expected
 
     with pytest.raises(MemDockError) as exc_info:
         parse_root_uri("https://example.com/project")
