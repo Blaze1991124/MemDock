@@ -1,19 +1,42 @@
-# MemDock
+<div align="center">
 
-**English** | [简体中文](README.zh-CN.md)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-light.svg">
+  <img alt="MemDock logo" src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-light.svg" width="76" height="76">
+</picture>
 
-**Local-first Markdown memory for Claude Code, Cursor & Codex — zero Docker, zero vector DB, zero Git pollution.**
+<h1>MemDock</h1>
 
-[![CI](https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml/badge.svg)](https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/memdock.svg)](https://pypi.org/project/memdock/)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](pyproject.toml)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+<p><b>Local-first Markdown memory for Claude Code, Cursor &amp; Codex — zero Docker, zero vector DB, zero Git pollution.</b></p>
 
-![MemDock demo: zero-config bind, mem_index lookup, secret-scan block, and clean git status](docs/assets/demo.gif)
+<p><b>English</b> · <a href="https://github.com/Blaze1991124/MemDock/blob/main/README.zh-CN.md">简体中文</a></p>
+
+<p>
+  <a href="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://pypi.org/project/memdock/"><img alt="PyPI" src="https://img.shields.io/pypi/v/memdock.svg"></a>
+  <a href="https://pypi.org/project/memdock/"><img alt="PyPI Downloads" src="https://img.shields.io/pypi/dm/memdock.svg"></a>
+  <a href="https://github.com/Blaze1991124/MemDock/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/Blaze1991124/MemDock?style=flat"></a>
+  <a href="https://github.com/Blaze1991124/MemDock/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-blue.svg"></a>
+  <a href="https://github.com/Blaze1991124/MemDock/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache_2.0-blue.svg"></a>
+</p>
+
+<p>
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#compare">Compare</a> ·
+  <a href="#clients">Clients</a>
+</p>
+
+<p>
+  <img alt="MemDock demo: zero-config bind, mem_index lookup, secret-scan block, and clean git status" src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/demo.gif" width="820">
+</p>
+
+</div>
 
 ---
 
-## 60-Second Zero-Config Setup
+## Quickstart
 
 ### Option A: Let your AI agent install and bind it (Recommended)
 
@@ -42,20 +65,15 @@ memdock doctor --json
 
 ---
 
-## Architecture: Dual Storage Modes & Fail-Closed Guardrails
+## Architecture
 
-```mermaid
-flowchart LR
-    Client["AI Client (Claude Code, Cursor, Codex, Antigravity)"] -->|"stdio MCP (3 tools)"| Server["MemDock Server (mem_index / mem_read / mem_write)"]
-    Server --> Scan["Pre-Write Secret Scanner (11 stdlib rules, zero echo)"]
-    Scan -->|"pass"| Lock["FileLock + base_version + Snapshot"]
-    Scan -->|"SECRET_DETECTED"| Reject["Reject Write (no disk change)"]
-    Lock -->|"external (default)"| ExtSpace["~/.memdock/spaces/<space_id>/ (L0 / L1 / L2)"]
-    Lock -->|"in_repo (optional)"| InRepoSpace["<workspace>/.memdock/ (L0 / L1 / L2)"]
-    Lock --> Runtime["Always External: ~/.memdock/private/{locks,backups,trash}"]
-    Server --> Privacy["visibility: private + <private> block redaction"]
-    Server --> Exclude[".git/info/exclude managed block (never edits .gitignore)"]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-light.png">
+    <img alt="MemDock architecture: AI clients connect via stdio MCP (3 tools) to MemDock Server, passing through an 11-rule fail-closed pre-write secret scanner and FileLock commit gate into external or in_repo Markdown storage, with runtime state always externalized and repo-local ignores isolated in .git/info/exclude." src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-light.png" width="900">
+  </picture>
+</p>
 
 - **Exactly 3 MCP tools** (`mem_index`, `mem_read`, `mem_write`) with standard MCP `ToolAnnotations` and handshake `instructions`.
 - **Single runtime dependency**: `mcp>=2.4.0,<3` (everything else is pure Python standard library).
@@ -63,7 +81,9 @@ flowchart LR
 
 ---
 
-## Why MemDock?
+## Compare
+
+### Why MemDock?
 
 - **Zero-Infra**: Plain UTF-8 Markdown cards (`L0` active status, `L1` durable facts, `L2` details) indexed by an in-memory `mtime` cache (~5 ms P95 warm query on a 154-card synthetic benchmark). No Docker, no external database, no login, no separate LLM API key.
 - **Zero Git Pollution**: Client configs and rule files are ignored only inside a managed `# >>> memdock managed >>>` block in `.git/info/exclude` — your repo's `.gitignore` is never modified. Cards default to `visibility: private`, and `<private>...</private>` blocks trigger anti-leak notices and `mem_index` snippet redaction.
@@ -93,7 +113,7 @@ flowchart LR
 
 ---
 
-## Client Quickstart
+## Clients
 
 > Generated rule files default to English (`--lang en`). Pass `--lang zh` to `memdock init`, `memdock bind`, or `memdock curate` to generate Chinese rule files.
 >
@@ -101,7 +121,7 @@ flowchart LR
 >
 > **Safety defaults**: `memdock init` defaults to `--read-only false --write-policy ask_delete_only`. Pass `--read-only true` to start strictly read-only.
 
-### 1. Claude Code & Cursor
+### Claude Code & Cursor
 
 ```bash
 # Claude Code — merges .mcp.json + writes .memdock-rules.md (auto-excluded in .git/info/exclude)
@@ -111,7 +131,8 @@ memdock init --workspace /path/to/repo --space-id dev --client claude-code
 memdock init --workspace /path/to/repo --space-id dev --client cursor
 ```
 
-### 2. Codex CLI
+<details>
+<summary><b>Codex CLI</b> (in-repo or external Markdown cards)</summary>
 
 ```bash
 # Personal private repo with in-repo Markdown cards (.memdock/)
@@ -126,7 +147,10 @@ memdock init \
 
 Idempotently merges `[mcp_servers.<server_name>]` into `<workspace>/.codex/config.toml` (preserving existing MCP servers), writes `<workspace>/.codex/memdock-rules.md`, and excludes both in `.git/info/exclude` without ignoring `.memdock/`.
 
-### 3. Antigravity
+</details>
+
+<details>
+<summary><b>Antigravity</b> (self-contained workspace plugin + write-gate hook)</summary>
 
 ```bash
 # Team Git repo (external mode, zero Git pollution)
@@ -139,13 +163,18 @@ memdock init \
 
 Generates a self-contained plugin under `<workspace>/.agents/plugins/memory-hub-<slug>/` (including bundled `hooks/mem_write_gate.py`) and excludes it via `.git/info/exclude`.
 
-### 4. Claude Desktop & Generic MCP
+</details>
+
+<details>
+<summary><b>Claude Desktop &amp; Generic MCP</b> (zero workspace files)</summary>
 
 ```bash
 # Prints a ready-to-paste stdio JSON snippet; writes zero files to your workspace
 memdock init --workspace /path/to/repo --space-id dev --client claude-desktop
 memdock init --workspace /path/to/repo --space-id dev --client generic
 ```
+
+</details>
 
 ---
 
@@ -191,7 +220,12 @@ memdock import --from obsidian \
 memdock --version         # Print CLI version
 memdock doctor            # Check config, read-only gates, locks, FROZEN sentinel, and client alignment
 memdock verify            # Verify all bound workspaces and client configs
+```
 
+<details>
+<summary><b>Trash, backups, unlock, unfreeze &amp; legacy entrypoints</b></summary>
+
+```bash
 memdock trash list        # Inspect soft-deleted cards in private/trash/
 memdock trash restore --file <TRASH_FILENAME>.md
 
@@ -204,6 +238,8 @@ memdock unfreeze          # Lift FROZEN sentinel after manual inspection
 
 Legacy entrypoints (`memdock-server`, `memdock-bind`, `memdock-admin`, `memdock-migrate`, `memdock-bench`) remain supported.
 
+</details>
+
 ---
 
 ## Development & Testing
@@ -215,8 +251,8 @@ uv sync --dev
 uv run pytest -v
 ```
 
-See [docs/MANUAL.md](docs/MANUAL.md) for the full operator manual, [CONTRIBUTING.md](CONTRIBUTING.md) for contributor guidelines, [SECURITY.md](SECURITY.md) for vulnerability reporting, [CHANGELOG.md](CHANGELOG.md) for release notes, and [docs/ACCEPTANCE_REPORT.md](docs/ACCEPTANCE_REPORT.md) for verification records.
+See the [Operator Manual](https://github.com/Blaze1991124/MemDock/blob/main/docs/MANUAL.md), [Agent Install Runbook](https://github.com/Blaze1991124/MemDock/blob/main/docs/INSTALL_FOR_AGENTS.md), [Contributing Guide](https://github.com/Blaze1991124/MemDock/blob/main/CONTRIBUTING.md), [Code of Conduct](https://github.com/Blaze1991124/MemDock/blob/main/CODE_OF_CONDUCT.md), [Security Policy](https://github.com/Blaze1991124/MemDock/blob/main/SECURITY.md), [Changelog](https://github.com/Blaze1991124/MemDock/blob/main/CHANGELOG.md), and [Acceptance Report](https://github.com/Blaze1991124/MemDock/blob/main/docs/ACCEPTANCE_REPORT.md).
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+Licensed under the [Apache License, Version 2.0](https://github.com/Blaze1991124/MemDock/blob/main/LICENSE).

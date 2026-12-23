@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" width="80" height="80" role="img" aria-label="MemDock">
+  <defs>
+    <linearGradient id="bg-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0b1120"/>
+    </linearGradient>
+    <linearGradient id="dock-dark" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="72" height="72" rx="18" fill="url(#bg-dark)" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5"/>
+  <!-- L2 back card -->
+  <rect x="24" y="16" width="32" height="14" rx="4" fill="#475569"/>
+  <!-- L1 mid card -->
+  <rect x="19" y="24" width="42" height="15" rx="4.5" fill="#38bdf8" fill-opacity="0.9"/>
+  <!-- L0 front card -->
+  <rect x="18" y="33" width="44" height="21" rx="5" fill="#f8fafc"/>
+  <!-- Markdown lines on L0 card -->
+  <rect x="24" y="39.5" width="19" height="3" rx="1.5" fill="#0f172a"/>
+  <rect x="24" y="45.5" width="26" height="2.4" rx="1.2" fill="#64748b"/>
+  <!-- Fail-closed safety dot -->
+  <circle cx="53" cy="41" r="3" fill="#34d399"/>
+  <!-- Dock cradle -->
+  <path d="M12.5 51v6.5A6.5 6.5 0 0 0 19 64h42a6.5 6.5 0 0 0 6.5-6.5V51" fill="none" stroke="url(#dock-dark)" stroke-width="3.6" stroke-linecap="round"/>
+</svg>

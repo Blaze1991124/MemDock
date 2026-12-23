@@ -1,19 +1,42 @@
-# MemDock
+<div align="center">
 
-[English](README.md) | **简体中文**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-light.svg">
+  <img alt="MemDock Logo" src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-light.svg" width="76" height="76">
+</picture>
 
-**面向 Claude Code、Cursor 与 Codex 的本地优先 Markdown 记忆层 —— 零 Docker、零向量库、团队仓 Git 零污染。**
+<h1>MemDock</h1>
 
-[![CI](https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml/badge.svg)](https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/memdock.svg)](https://pypi.org/project/memdock/)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](pyproject.toml)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+<p><b>面向 Claude Code、Cursor 与 Codex 的本地优先 Markdown 记忆层 —— 零 Docker、零向量库、团队仓 Git 零污染。</b></p>
 
-![MemDock 演示：零配置绑定、mem_index 检索、密钥拦截与干净的 git status](docs/assets/demo.gif)
+<p><a href="https://github.com/Blaze1991124/MemDock/blob/main/README.md">English</a> · <b>简体中文</b></p>
+
+<p>
+  <a href="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://pypi.org/project/memdock/"><img alt="PyPI" src="https://img.shields.io/pypi/v/memdock.svg"></a>
+  <a href="https://pypi.org/project/memdock/"><img alt="PyPI Downloads" src="https://img.shields.io/pypi/dm/memdock.svg"></a>
+  <a href="https://github.com/Blaze1991124/MemDock/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/Blaze1991124/MemDock?style=flat"></a>
+  <a href="https://github.com/Blaze1991124/MemDock/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-blue.svg"></a>
+  <a href="https://github.com/Blaze1991124/MemDock/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache_2.0-blue.svg"></a>
+</p>
+
+<p>
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#架构概览">架构概览</a> ·
+  <a href="#对比">对比</a> ·
+  <a href="#客户端接入">客户端接入</a>
+</p>
+
+<p>
+  <img alt="MemDock 演示：零配置绑定、mem_index 检索、密钥拦截与干净的 git status" src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/demo.gif" width="820">
+</p>
+
+</div>
 
 ---
 
-## 60 秒零配置上手
+## 快速开始
 
 ### 方式一：让你的 AI Agent 自动安装与绑定（推荐）
 
@@ -42,20 +65,15 @@ memdock doctor --json
 
 ---
 
-## 架构概览：双存储模式与 Fail-Closed 安全护栏
+## 架构概览
 
-```mermaid
-flowchart LR
-    Client["AI 客户端 (Claude Code, Cursor, Codex, Antigravity)"] -->|"stdio MCP (仅 3 个工具)"| Server["MemDock 服务端 (mem_index / mem_read / mem_write)"]
-    Server --> Scan["写入前密钥扫描 (11 类纯标准库规则, 零回显)"]
-    Scan -->|"通过"| Lock["FileLock + base_version + 写前快照"]
-    Scan -->|"SECRET_DETECTED"| Reject["拒绝写入 (零落盘)"]
-    Lock -->|"external (默认)"| ExtSpace["~/.memdock/spaces/<space_id>/ (L0 / L1 / L2)"]
-    Lock -->|"in_repo (可选)"| InRepoSpace["<workspace>/.memdock/ (L0 / L1 / L2)"]
-    Lock --> Runtime["始终外置: ~/.memdock/private/{locks,backups,trash}"]
-    Server --> Privacy["visibility: private + <private> 块脱敏与警示"]
-    Server --> Exclude[".git/info/exclude 托管块 (绝不修改 .gitignore)"]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-zh-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-zh-light.png">
+    <img alt="MemDock 架构图：AI 客户端通过仅 3 个工具的 stdio MCP 连接 MemDock Server，经 11 类标准库写入前密钥扫描与 FileLock 原子提交护栏落盘至 external 或 in_repo 存储；运行态始终外置，忽略规则仅写入 .git/info/exclude。" src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-zh-light.png" width="900">
+  </picture>
+</p>
 
 - **严格只暴露 3 个 MCP 工具**（`mem_index`、`mem_read`、`mem_write`），附带标准 MCP `ToolAnnotations` 与握手 `instructions`。
 - **单运行期依赖**：仅 `mcp>=2.4.0,<3`（其余全部基于 Python 标准库）。
@@ -63,7 +81,9 @@ flowchart LR
 
 ---
 
-## 为什么选择 MemDock？
+## 对比
+
+### 为什么选择 MemDock？
 
 - **零基础设施（Zero-Infra）**：纯 UTF-8 Markdown 卡片（`L0` 当前状态、`L1` 长期事实、`L2` 详细资料）+ 内存 `mtime` 缓存索引（154 卡合成基准热查询 P95 约 5 ms）。无需 Docker、无需外部数据库、无需登录、无需额外配置 LLM API Key。
 - **团队仓 Git 零污染**：客户端配置与规则文件仅写入 `.git/info/exclude` 内的 `# >>> memdock managed >>>` 托管块，绝不改动仓库 `.gitignore`。卡片默认 `visibility: private`，段落级 `<private>...</private>` 触发防外泄警示并在 `mem_index` snippet 中自动脱敏。
@@ -93,7 +113,7 @@ flowchart LR
 
 ---
 
-## 客户端快速接入
+## 客户端接入
 
 > 生成的工作区规则文件默认使用英文（`--lang en`）；在 `memdock init`、`memdock bind` 或 `memdock curate` 中传入 `--lang zh` 即可生成中文规则文件。
 >
@@ -101,7 +121,7 @@ flowchart LR
 >
 > **安全默认策略**：`memdock init` 默认 `--read-only false --write-policy ask_delete_only`；传入 `--read-only true` 可从严格只读模式启动。
 
-### 1. Claude Code 与 Cursor
+### Claude Code 与 Cursor
 
 ```bash
 # Claude Code — 合并 .mcp.json 并生成 .memdock-rules.md（自动写入 .git/info/exclude）
@@ -111,7 +131,8 @@ memdock init --workspace /path/to/repo --space-id dev --client claude-code
 memdock init --workspace /path/to/repo --space-id dev --client cursor
 ```
 
-### 2. Codex CLI
+<details>
+<summary><b>Codex CLI</b>（支持 in-repo 或 external 模式）</summary>
 
 ```bash
 # 个人私有仓库使用 in-repo 模式（卡片存于 .memdock/）
@@ -126,7 +147,10 @@ memdock init \
 
 幂等合并 `[mcp_servers.<server_name>]` 到 `<workspace>/.codex/config.toml`（保留既有 MCP 服务），生成 `<workspace>/.codex/memdock-rules.md`，并将二者写入 `.git/info/exclude`（不会忽略 `.memdock/`）。
 
-### 3. Antigravity
+</details>
+
+<details>
+<summary><b>Antigravity</b>（自包含工作区插件与写入守卫钩子）</summary>
 
 ```bash
 # 团队 Git 仓库（external 模式，零 Git 污染）
@@ -139,13 +163,18 @@ memdock init \
 
 在 `<workspace>/.agents/plugins/memory-hub-<slug>/` 生成自包含插件（含内置 `hooks/mem_write_gate.py`），并自动写入 `.git/info/exclude`。
 
-### 4. Claude Desktop 与通用 MCP 客户端
+</details>
+
+<details>
+<summary><b>Claude Desktop 与通用 MCP 客户端</b>（零工作区文件写入）</summary>
 
 ```bash
 # 仅输出可直接粘贴的标准 stdio JSON 片段，不在工作区创建任何文件
 memdock init --workspace /path/to/repo --space-id dev --client claude-desktop
 memdock init --workspace /path/to/repo --space-id dev --client generic
 ```
+
+</details>
 
 ---
 
@@ -191,7 +220,12 @@ memdock import --from obsidian \
 memdock --version         # 查看 CLI 版本
 memdock doctor            # 检查配置、只读开关、锁、FROZEN 标志与客户端对齐
 memdock verify            # 校验全部已绑定工作区与客户端配置
+```
 
+<details>
+<summary><b>回收站、写前快照、解锁、解冻与旧入口脚本</b></summary>
+
+```bash
 memdock trash list        # 查看 private/trash/ 中的软删卡片
 memdock trash restore --file <TRASH_FILENAME>.md
 
@@ -204,6 +238,8 @@ memdock unfreeze          # 人工排查后解除 FROZEN 状态
 
 旧入口脚本（`memdock-server`、`memdock-bind`、`memdock-admin`、`memdock-migrate`、`memdock-bench`）保持完整兼容。
 
+</details>
+
 ---
 
 ## 开发与测试
@@ -215,8 +251,8 @@ uv sync --dev
 uv run pytest -v
 ```
 
-完整运维手册见 [docs/MANUAL.md](docs/MANUAL.md)，贡献规范见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全上报见 [SECURITY.md](SECURITY.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)，验收记录见 [docs/ACCEPTANCE_REPORT.md](docs/ACCEPTANCE_REPORT.md)。
+参阅 [运维手册](https://github.com/Blaze1991124/MemDock/blob/main/docs/MANUAL.md)、[Agent 安装手册](https://github.com/Blaze1991124/MemDock/blob/main/docs/INSTALL_FOR_AGENTS.md)、[贡献规范](https://github.com/Blaze1991124/MemDock/blob/main/CONTRIBUTING.md)、[行为准则](https://github.com/Blaze1991124/MemDock/blob/main/CODE_OF_CONDUCT.md)、[安全策略](https://github.com/Blaze1991124/MemDock/blob/main/SECURITY.md)、[版本变更](https://github.com/Blaze1991124/MemDock/blob/main/CHANGELOG.md) 以及 [验收报告](https://github.com/Blaze1991124/MemDock/blob/main/docs/ACCEPTANCE_REPORT.md)。
 
 ## 开源协议
 
-基于 [Apache License, Version 2.0](LICENSE) 发布。
+基于 [Apache License, Version 2.0](https://github.com/Blaze1991124/MemDock/blob/main/LICENSE) 发布。

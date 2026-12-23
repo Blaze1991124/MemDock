@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Q&A / Usage Help
+    url: https://github.com/Blaze1991124/MemDock/discussions
+    about: Ask installation, MCP client, or workflow questions in GitHub Discussions.
+  - name: Show & Tell / Preset Sharing
+    url: https://github.com/Blaze1991124/MemDock/discussions
+    about: Share custom space presets, card layouts, and integrations with the community.
+  - name: Security Vulnerability
+    url: https://github.com/Blaze1991124/MemDock/security/advisories/new
+    about: Report security vulnerabilities privately via GitHub Security Advisories.

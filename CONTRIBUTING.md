@@ -28,7 +28,7 @@ uv run pytest tests/test_repo_hygiene.py tests/test_bundled_sync.py -v
 uv build
 ```
 
-CI runs `pytest` on `ubuntu-latest`, `macos-latest`, and `windows-latest` with Python `3.11` and `3.12` (`PYTHONUTF8=1`).
+CI runs `pytest` on `ubuntu-latest` (Python `3.11`, `3.12`, `3.13`) plus `windows-latest` and `macos-latest` (Python `3.12`) with `PYTHONUTF8=1`.
 
 ## Core Invariants
 
