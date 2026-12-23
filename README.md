@@ -14,9 +14,7 @@
 
 <p>
   <a href="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://pypi.org/project/memdock/"><img alt="PyPI" src="https://img.shields.io/pypi/v/memdock.svg"></a>
-  <a href="https://pypi.org/project/memdock/"><img alt="PyPI Downloads" src="https://img.shields.io/pypi/dm/memdock.svg"></a>
-  <a href="https://github.com/Blaze1991124/MemDock/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/Blaze1991124/MemDock?style=flat"></a>
+  <a href="https://pypi.org/project/memdock/"><img alt="PyPI" src="https://img.shields.io/pypi/v/memdock"></a>
   <a href="https://github.com/Blaze1991124/MemDock/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-blue.svg"></a>
   <a href="https://github.com/Blaze1991124/MemDock/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache_2.0-blue.svg"></a>
 </p>
@@ -43,7 +41,12 @@
 Paste this prompt into Claude Code, Cursor, Codex CLI, or Antigravity inside any project directory:
 
 ```text
-Follow docs/INSTALL_FOR_AGENTS.md in https://github.com/Blaze1991124/MemDock to install MemDock (`uv tool install memdock`, or fallback to `uv tool install git+https://github.com/Blaze1991124/MemDock`), bind this workspace with `memdock init --json`, run `memdock doctor --json` to verify health, and tell me when to reload MCP.
+Follow docs/INSTALL_FOR_AGENTS.md in https://github.com/Blaze1991124/MemDock
+to install MemDock (`uv tool install memdock`, or fallback to
+`uv tool install git+https://github.com/Blaze1991124/MemDock`),
+bind this workspace with `memdock init --json`,
+run `memdock doctor --json` to verify health,
+and tell me when to reload MCP.
 ```
 
 ### Option B: Manual install (Python 3.11+ & [`uv`](https://docs.astral.sh/uv/))
