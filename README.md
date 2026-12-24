@@ -17,6 +17,7 @@
   <a href="https://pypi.org/project/memdock/"><img alt="PyPI" src="https://img.shields.io/pypi/v/memdock"></a>
   <a href="https://github.com/Blaze1991124/MemDock/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-blue.svg"></a>
   <a href="https://github.com/Blaze1991124/MemDock/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache_2.0-blue.svg"></a>
+  <a href="https://glama.ai/mcp/servers/Blaze1991124/MemDock"><img alt="MemDock MCP server – quality and maintenance score on Glama" src="https://glama.ai/mcp/servers/Blaze1991124/MemDock/badges/score.svg"></a>
 </p>
 
 <p>
