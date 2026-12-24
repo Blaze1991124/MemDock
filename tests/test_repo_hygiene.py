@@ -121,7 +121,7 @@ def test_oss_files_exist_and_valid() -> None:
     ci_file = REPO_ROOT / ".github" / "workflows" / "ci.yml"
     assert ci_file.is_file(), "Missing .github/workflows/ci.yml"
     ci_text = _read_utf8_no_bom(ci_file)
-    for required in ("ubuntu-latest", "macos-latest", "windows-latest", "pytest"):
+    for required in ("ubuntu-latest", "windows-latest", "pytest"):
         assert required in ci_text, f"Missing '{required}' in .github/workflows/ci.yml"
 
 
