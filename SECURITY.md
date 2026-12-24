@@ -11,7 +11,7 @@
 
 Please **do not** report security vulnerabilities through public GitHub issues.
 
-Use [GitHub Security Advisories](https://github.com/Blaze1991124/MemDock/security/advisories/new) to report issues privately. Include:
+Use [GitHub Security Advisories](https://github.com/littleshell112/MemDock/security/advisories/new) to report issues privately. Include:
 
 - A clear description of the vulnerability and potential impact
 - Steps to reproduce or a minimal proof of concept

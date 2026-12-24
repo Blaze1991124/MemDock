@@ -1,23 +1,23 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-light.svg">
-  <img alt="MemDock Logo" src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-light.svg" width="76" height="76">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/logo-light.svg">
+  <img alt="MemDock Logo" src="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/logo-light.svg" width="76" height="76">
 </picture>
 
 <h1>MemDock</h1>
 
 <p><b>面向 Claude Code、Cursor 与 Codex 的本地优先 Markdown 记忆层 —— 零 Docker、零向量库、团队仓 Git 零污染。</b></p>
 
-<p><a href="https://github.com/Blaze1991124/MemDock/blob/main/README.md">English</a> · <b>简体中文</b></p>
+<p><a href="https://github.com/littleshell112/MemDock/blob/main/README.md">English</a> · <b>简体中文</b></p>
 
 <p>
-  <a href="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/littleshell112/MemDock/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/littleshell112/MemDock/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://pypi.org/project/memdock/"><img alt="PyPI" src="https://img.shields.io/pypi/v/memdock"></a>
-  <a href="https://github.com/Blaze1991124/MemDock/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-blue.svg"></a>
-  <a href="https://github.com/Blaze1991124/MemDock/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache_2.0-blue.svg"></a>
-  <a href="https://glama.ai/mcp/servers/Blaze1991124/MemDock"><img alt="MemDock MCP server – quality and maintenance score on Glama" src="https://glama.ai/mcp/servers/Blaze1991124/MemDock/badges/score.svg"></a>
+  <a href="https://github.com/littleshell112/MemDock/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-blue.svg"></a>
+  <a href="https://github.com/littleshell112/MemDock/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache_2.0-blue.svg"></a>
+  <a href="https://glama.ai/mcp/servers/littleshell112/MemDock"><img alt="MemDock MCP server – quality and maintenance score on Glama" src="https://glama.ai/mcp/servers/littleshell112/MemDock/badges/score.svg"></a>
 </p>
 
 <p>
@@ -28,7 +28,7 @@
 </p>
 
 <p>
-  <img alt="MemDock 演示：零配置绑定、mem_index 检索、密钥拦截与干净的 git status" src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/demo.gif" width="820">
+  <img alt="MemDock 演示：零配置绑定、mem_index 检索、密钥拦截与干净的 git status" src="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/demo.gif" width="820">
 </p>
 
 </div>
@@ -42,9 +42,9 @@
 在任意项目目录中，把下面这句话直接发给 Claude Code、Cursor、Codex CLI 或 Antigravity：
 
 ```text
-请按 https://github.com/Blaze1991124/MemDock 中的 docs/INSTALL_FOR_AGENTS.md
+请按 https://github.com/littleshell112/MemDock 中的 docs/INSTALL_FOR_AGENTS.md
 执行安装（优先 uv tool install memdock，
-备选 uv tool install git+https://github.com/Blaze1991124/MemDock），
+备选 uv tool install git+https://github.com/littleshell112/MemDock），
 在当前项目运行 memdock init --json 完成绑定，
 再执行 memdock doctor --json 自检，并告诉我何时重载 MCP。
 ```
@@ -56,7 +56,7 @@
 uv tool install memdock
 
 # 备选：直接从 GitHub 仓库安装
-# uv tool install git+https://github.com/Blaze1991124/MemDock
+# uv tool install git+https://github.com/littleshell112/MemDock
 
 # 预览并绑定当前 Git 仓库（自动识别客户端标记）
 memdock init --dry-run --json
@@ -72,9 +72,9 @@ memdock doctor --json
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-zh-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-zh-light.png">
-    <img alt="MemDock 架构图：AI 客户端通过仅 3 个工具的 stdio MCP 连接 MemDock Server，经 11 类标准库写入前密钥扫描与 FileLock 原子提交护栏落盘至 external 或 in_repo 存储；运行态始终外置，忽略规则仅写入 .git/info/exclude。" src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-zh-light.png" width="900">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-zh-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-zh-light.png">
+    <img alt="MemDock 架构图：AI 客户端通过仅 3 个工具的 stdio MCP 连接 MemDock Server，经 11 类标准库写入前密钥扫描与 FileLock 原子提交护栏落盘至 external 或 in_repo 存储；运行态始终外置，忽略规则仅写入 .git/info/exclude。" src="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-zh-light.png" width="900">
   </picture>
 </p>
 
@@ -248,14 +248,14 @@ memdock unfreeze          # 人工排查后解除 FROZEN 状态
 ## 开发与测试
 
 ```bash
-git clone https://github.com/Blaze1991124/MemDock.git
+git clone https://github.com/littleshell112/MemDock.git
 cd MemDock
 uv sync --dev
 uv run pytest -v
 ```
 
-参阅 [运维手册](https://github.com/Blaze1991124/MemDock/blob/main/docs/MANUAL.md)、[Agent 安装手册](https://github.com/Blaze1991124/MemDock/blob/main/docs/INSTALL_FOR_AGENTS.md)、[贡献规范](https://github.com/Blaze1991124/MemDock/blob/main/CONTRIBUTING.md)、[行为准则](https://github.com/Blaze1991124/MemDock/blob/main/CODE_OF_CONDUCT.md)、[安全策略](https://github.com/Blaze1991124/MemDock/blob/main/SECURITY.md)、[版本变更](https://github.com/Blaze1991124/MemDock/blob/main/CHANGELOG.md) 以及 [验收报告](https://github.com/Blaze1991124/MemDock/blob/main/docs/ACCEPTANCE_REPORT.md)。
+参阅 [运维手册](https://github.com/littleshell112/MemDock/blob/main/docs/MANUAL.md)、[Agent 安装手册](https://github.com/littleshell112/MemDock/blob/main/docs/INSTALL_FOR_AGENTS.md)、[贡献规范](https://github.com/littleshell112/MemDock/blob/main/CONTRIBUTING.md)、[行为准则](https://github.com/littleshell112/MemDock/blob/main/CODE_OF_CONDUCT.md)、[安全策略](https://github.com/littleshell112/MemDock/blob/main/SECURITY.md)、[版本变更](https://github.com/littleshell112/MemDock/blob/main/CHANGELOG.md) 以及 [验收报告](https://github.com/littleshell112/MemDock/blob/main/docs/ACCEPTANCE_REPORT.md)。
 
 ## 开源协议
 
-基于 [Apache License, Version 2.0](https://github.com/Blaze1991124/MemDock/blob/main/LICENSE) 发布。
+基于 [Apache License, Version 2.0](https://github.com/littleshell112/MemDock/blob/main/LICENSE) 发布。

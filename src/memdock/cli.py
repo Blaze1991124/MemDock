@@ -539,7 +539,7 @@ def _handle_init(rest: list[str]) -> int:
         raise MemDockError(
             ErrorCode.GUARD_FAILED,
             "Detected an ephemeral uvx/cache Python environment. "
-            "Install MemDock permanently with `uv tool install git+https://github.com/Blaze1991124/MemDock` "
+            "Install MemDock permanently with `uv tool install git+https://github.com/littleshell112/MemDock` "
             "before running `memdock init` (or pass --allow-ephemeral to override).",
         )
 

@@ -28,7 +28,7 @@ uv --version
 Run:
 
 ```bash
-uv tool install git+https://github.com/Blaze1991124/MemDock
+uv tool install git+https://github.com/littleshell112/MemDock
 ```
 
 - If already installed, upgrade with `uv tool upgrade memdock`.

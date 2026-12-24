@@ -59,7 +59,7 @@ online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported privately to the project maintainers via
-[GitHub Security Advisories](https://github.com/Blaze1991124/MemDock/security/advisories/new)
+[GitHub Security Advisories](https://github.com/littleshell112/MemDock/security/advisories/new)
 (the same private reporting channel documented in [SECURITY.md](SECURITY.md)).
 Please do **not** submit conduct reports or personal information through public
 GitHub issues. All complaints will be reviewed and investigated promptly and

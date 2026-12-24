@@ -7,7 +7,7 @@ Thank you for contributing to MemDock. Keep changes minimal, tested, and aligned
 Requires Python **3.11+** and [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
-git clone https://github.com/Blaze1991124/MemDock.git
+git clone https://github.com/littleshell112/MemDock.git
 cd MemDock
 uv sync --dev
 ```

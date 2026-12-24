@@ -1,23 +1,23 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-light.svg">
-  <img alt="MemDock logo" src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/logo-light.svg" width="76" height="76">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/logo-light.svg">
+  <img alt="MemDock logo" src="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/logo-light.svg" width="76" height="76">
 </picture>
 
 <h1>MemDock</h1>
 
 <p><b>Local-first Markdown memory for Claude Code, Cursor &amp; Codex — zero Docker, zero vector DB, zero Git pollution.</b></p>
 
-<p><b>English</b> · <a href="https://github.com/Blaze1991124/MemDock/blob/main/README.zh-CN.md">简体中文</a></p>
+<p><b>English</b> · <a href="https://github.com/littleshell112/MemDock/blob/main/README.zh-CN.md">简体中文</a></p>
 
 <p>
-  <a href="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Blaze1991124/MemDock/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/littleshell112/MemDock/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/littleshell112/MemDock/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://pypi.org/project/memdock/"><img alt="PyPI" src="https://img.shields.io/pypi/v/memdock"></a>
-  <a href="https://github.com/Blaze1991124/MemDock/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-blue.svg"></a>
-  <a href="https://github.com/Blaze1991124/MemDock/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache_2.0-blue.svg"></a>
-  <a href="https://glama.ai/mcp/servers/Blaze1991124/MemDock"><img alt="MemDock MCP server – quality and maintenance score on Glama" src="https://glama.ai/mcp/servers/Blaze1991124/MemDock/badges/score.svg"></a>
+  <a href="https://github.com/littleshell112/MemDock/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-blue.svg"></a>
+  <a href="https://github.com/littleshell112/MemDock/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache_2.0-blue.svg"></a>
+  <a href="https://glama.ai/mcp/servers/littleshell112/MemDock"><img alt="MemDock MCP server – quality and maintenance score on Glama" src="https://glama.ai/mcp/servers/littleshell112/MemDock/badges/score.svg"></a>
 </p>
 
 <p>
@@ -28,7 +28,7 @@
 </p>
 
 <p>
-  <img alt="MemDock demo: zero-config bind, mem_index lookup, secret-scan block, and clean git status" src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/demo.gif" width="820">
+  <img alt="MemDock demo: zero-config bind, mem_index lookup, secret-scan block, and clean git status" src="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/demo.gif" width="820">
 </p>
 
 </div>
@@ -42,9 +42,9 @@
 Paste this prompt into Claude Code, Cursor, Codex CLI, or Antigravity inside any project directory:
 
 ```text
-Follow docs/INSTALL_FOR_AGENTS.md in https://github.com/Blaze1991124/MemDock
+Follow docs/INSTALL_FOR_AGENTS.md in https://github.com/littleshell112/MemDock
 to install MemDock (`uv tool install memdock`, or fallback to
-`uv tool install git+https://github.com/Blaze1991124/MemDock`),
+`uv tool install git+https://github.com/littleshell112/MemDock`),
 bind this workspace with `memdock init --json`,
 run `memdock doctor --json` to verify health,
 and tell me when to reload MCP.
@@ -57,7 +57,7 @@ and tell me when to reload MCP.
 uv tool install memdock
 
 # Alternative: install directly from GitHub
-# uv tool install git+https://github.com/Blaze1991124/MemDock
+# uv tool install git+https://github.com/littleshell112/MemDock
 
 # Preview, then bind the current Git repository (auto-detects client markers)
 memdock init --dry-run --json
@@ -73,9 +73,9 @@ memdock doctor --json
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-light.png">
-    <img alt="MemDock architecture: AI clients connect via stdio MCP (3 tools) to MemDock Server, passing through an 11-rule fail-closed pre-write secret scanner and FileLock commit gate into external or in_repo Markdown storage, with runtime state always externalized and repo-local ignores isolated in .git/info/exclude." src="https://raw.githubusercontent.com/Blaze1991124/MemDock/main/docs/assets/architecture-light.png" width="900">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-light.png">
+    <img alt="MemDock architecture: AI clients connect via stdio MCP (3 tools) to MemDock Server, passing through an 11-rule fail-closed pre-write secret scanner and FileLock commit gate into external or in_repo Markdown storage, with runtime state always externalized and repo-local ignores isolated in .git/info/exclude." src="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-light.png" width="900">
   </picture>
 </p>
 
@@ -249,14 +249,14 @@ Legacy entrypoints (`memdock-server`, `memdock-bind`, `memdock-admin`, `memdock-
 ## Development & Testing
 
 ```bash
-git clone https://github.com/Blaze1991124/MemDock.git
+git clone https://github.com/littleshell112/MemDock.git
 cd MemDock
 uv sync --dev
 uv run pytest -v
 ```
 
-See the [Operator Manual](https://github.com/Blaze1991124/MemDock/blob/main/docs/MANUAL.md), [Agent Install Runbook](https://github.com/Blaze1991124/MemDock/blob/main/docs/INSTALL_FOR_AGENTS.md), [Contributing Guide](https://github.com/Blaze1991124/MemDock/blob/main/CONTRIBUTING.md), [Code of Conduct](https://github.com/Blaze1991124/MemDock/blob/main/CODE_OF_CONDUCT.md), [Security Policy](https://github.com/Blaze1991124/MemDock/blob/main/SECURITY.md), [Changelog](https://github.com/Blaze1991124/MemDock/blob/main/CHANGELOG.md), and [Acceptance Report](https://github.com/Blaze1991124/MemDock/blob/main/docs/ACCEPTANCE_REPORT.md).
+See the [Operator Manual](https://github.com/littleshell112/MemDock/blob/main/docs/MANUAL.md), [Agent Install Runbook](https://github.com/littleshell112/MemDock/blob/main/docs/INSTALL_FOR_AGENTS.md), [Contributing Guide](https://github.com/littleshell112/MemDock/blob/main/CONTRIBUTING.md), [Code of Conduct](https://github.com/littleshell112/MemDock/blob/main/CODE_OF_CONDUCT.md), [Security Policy](https://github.com/littleshell112/MemDock/blob/main/SECURITY.md), [Changelog](https://github.com/littleshell112/MemDock/blob/main/CHANGELOG.md), and [Acceptance Report](https://github.com/littleshell112/MemDock/blob/main/docs/ACCEPTANCE_REPORT.md).
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](https://github.com/Blaze1991124/MemDock/blob/main/LICENSE).
+Licensed under the [Apache License, Version 2.0](https://github.com/littleshell112/MemDock/blob/main/LICENSE).

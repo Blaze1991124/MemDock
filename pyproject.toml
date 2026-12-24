@@ -11,7 +11,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
-    { name = "Blaze1991124" },
+    { name = "littleshell112" },
 ]
 keywords = [
     "mcp",
@@ -41,10 +41,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Blaze1991124/MemDock"
-Repository = "https://github.com/Blaze1991124/MemDock"
-Issues = "https://github.com/Blaze1991124/MemDock/issues"
-Documentation = "https://github.com/Blaze1991124/MemDock/blob/main/docs/MANUAL.md"
+Homepage = "https://github.com/littleshell112/MemDock"
+Repository = "https://github.com/littleshell112/MemDock"
+Issues = "https://github.com/littleshell112/MemDock/issues"
+Documentation = "https://github.com/littleshell112/MemDock/blob/main/docs/MANUAL.md"
 
 [project.scripts]
 memdock = "memdock.cli:main"
