@@ -1,6 +1,6 @@
-# MemDock 操作手册（V1.7 M1 开源通用版）
+# MemDock 操作手册（V1.7 开源通用版）
 
-本手册说明 `MemDock` V1.7 M1（当前包版本 `0.3.2`）的统一 CLI（`memdock`）、双存储模式（`external` / `in_repo`）、个人总控模式（`mode="hub"`）、外置人脉关系库（`people/`）、全局摘要层与“做梦”流程（`user/digest/`）、写入前密钥扫描护栏（`SECRET_DETECTED`）、私密判断与段落级隐私块防外泄护栏（`visibility` / `<private>`）、章节行号溯源与 `ToolAnnotations`、内置空间预设包（Space Presets）、多客户端接入适配器（`antigravity`、`codex`、`claude-desktop`、`claude-code`、`cursor`、`generic`）、Markdown / Obsidian 笔记导入，以及离线运维恢复命令（`overview` / `dream-audit` / `doctor` / `trash` / `backups` / `unlock` / `unfreeze`）。
+本手册说明 `MemDock` V1.7（当前包版本 `0.3.2`）的统一 CLI（`memdock`）、双存储模式（`external` / `in_repo`）、个人总控模式（`mode="hub"`）、外置人脉关系库（`people/`）、全局摘要层与“做梦”流程（`user/digest/`）、写入前密钥扫描护栏（`SECRET_DETECTED`）、私密判断与段落级隐私块防外泄护栏（`visibility` / `<private>`）、章节行号溯源与 `ToolAnnotations`、内置空间预设包（Space Presets）、多客户端接入适配器（`antigravity`、`codex`、`claude-desktop`、`claude-code`、`cursor`、`generic`）、多源/人脉增量导入（`legacy`、`markdown`、`obsidian`、`notion`、`json`、`memory-file`、`people-markdown`、`people-csv`），以及离线运维恢复命令（`overview` / `dream-audit` / `doctor` / `trash` / `backups` / `unlock` / `unfreeze`）。
 
 > **核心安全边界**：
 > 1. 所有运行期状态（`private/locks/`、`private/backups/`、`private/trash/`）、外置人脉库（`people/`）与跨项目顶层用户区（`user/profile.md`、`user/digest/`、`user/catalog.md`）始终存放在外部 `<MEMORY_HOME>`（默认 `~/.memdock`），绝不写入项目 Git 仓。
@@ -48,7 +48,7 @@ uv run memdock bench --card-count 154 --repeats 40 --json
 | `memdock trash list\|restore` | 查看与恢复 `private/trash/` 中软删除的卡片（`restore` 自动读取 `.meta.json` `entity_kind` 分流恢复至空间、`people/` 或 `user/digest/`） |
 | `memdock backups list\|restore` | 查看与恢复 `private/backups/` 中的写前快照（`restore` 支持 `--target-kind {space,people,digest}`，仅 `space` 需要 `--space-id`） |
 | `memdock unlock` / `memdock unfreeze` | 清理死亡 PID 残留锁 / 人工核验后解除 `FROZEN` 冻结哨兵 |
-| `memdock import` | 从 `markdown`、`obsidian` 或 `legacy` 目录导入卡片（源目录严格只读；默认跳过疑似凭据文件，支持 `--allow-secrets` 逃生阀） |
+| `memdock import` | 从 `legacy`、`markdown`、`obsidian`、`notion`、`json`、`memory-file`、`people-markdown`、`people-csv` 增量导入卡片（源路径严格只读；支持 `--link-people`、`--update-existing`、`--split-level {1,2}`；默认跳过疑似凭据条目，支持 `--allow-secrets` 逃生阀） |
 | `memdock serve` | 启动 MCP stdio 服务（自动兼容 `PYTHONUTF8=1`） |
 | `memdock bench` | 运行合成沙箱扫盘与检索性能基准 |
 
@@ -187,30 +187,87 @@ uv run memdock curate \
 
 ---
 
-## 6. Markdown / Obsidian 笔记导入与 `mem_index` 检索
+## 6. 多源历史导入、人脉增量导入与 `mem_index` 检索
 
-### 6.1 导入已有笔记（`memdock import`）
+### 6.1 `memdock import` 多源与人脉导入
 
-支持导入到已执行 `memdock init` 的现有空间（加 `FileLock`，严格只读源目录，跳过 `.obsidian/` 与 `.git/`，自动对同名跨子目录文件去重，冲突 frontmatter 无损备份到 `imported_id` / `imported_layer` / `imported_validity`，写入后校验零重复 ID，异常自动原子回滚）：
+所有导入管道严格遵守**源路径只读、`--dry-run` 零落盘、写入前凭据扫描（默认跳过命中条目，可用 `--allow-secrets` 放行并告警）、`FileLock` 并发保护、写后校验与异常原子回滚**。
+
+#### 支持的 `--from` 格式
+
+| `--from` | 输入形态 | 目标位置 | 核心转换与校验规则 |
+| --- | --- | --- | --- |
+| `markdown` / `obsidian` | 目录 | 目标空间 `L1` 或 `L2` | 跳过 `.obsidian/` 等隐藏目录与符号链接；同名跨子目录文件自动去重；冲突 `id`/`layer`/`validity` 无损备份至 `imported_id` / `imported_layer` / `imported_validity` |
+| `notion` | 目录 | 目标空间 `L1` 或 `L2` | 剥离文件名、frontmatter `title`、首个一级标题及内部相对 `.md` 链接末尾的 Notion 32 位十六进制 ID 后缀，其余复用 `markdown` 管道 |
+| `json` | `.json` / `.jsonl` 文件或目录 | 目标空间 `L1` 或 `L2` | 支持 JSON 对象数组、`{items/memories/records/entries: [...]}`、单对象及 JSONL；识别 `content`/`text`/`memory`/`body`/`note`、`title`/`summary`/`name`、`tags` 与日期字段，缺省标题从正文首行截断生成 |
+| `memory-file` | 单个 `.md` 文件 | 目标空间 `L1` 或 `L2` | 适合 `MEMORY.md` / `CLAUDE.md` 等单文件汇总记忆；按一级或二级标题拆分为独立卡片（`--split-level {1,2}`，默认自动探测：存在 ≥2 个 `#` 时按 H1，否则有 `##` 时按 H2，其余按 H1）；有实质正文的序言生成 `#sec-0` |
+| `people-markdown` | `.md` 文件或目录 | `<MEMORY_HOME>/people/` | 自动跳过模板文件（文件名含 `template`/`模板` 或 `status` 为 `template`/`模板`）与路由索引表（含 `index`/`索引` 且带 Markdown 表格）；支持自由 Markdown 键值对与 frontmatter 映射至 `name`、`aliases`、`org`、`role`、`disambiguation`、`relationship`、`tags`、`status`、`identity_verified_as_of`、`last_contact_at`、`visibility`（默认 `private`）；保留完整正文 |
+| `people-csv` | 单个 `.csv` 文件 | `<MEMORY_HOME>/people/` | 按 `UTF-8-SIG` → `UTF-8` → `GB18030` 顺序自动探测编码；按中英文列名别名映射标准人脉字段，未识别列以 `- **列名**: 值` 形式无损写入正文；空姓名行自动跳过并告警 |
+| `legacy` | 空目标空间的旧版暂存目录 | 目标空间 `L0`/`L1`/`L2` | 保留 V1.3 一次性空目录暂存契约（拒绝非空目标；**不支持** `--link-people`、`--update-existing`、`--split-level`，传入返回 `INVALID_ARGUMENT` 并提示改用 `--from markdown`） |
+
+> **格式参数护栏**：
+> - `--from people-markdown` 与 `--from people-csv` 直接加 `private/locks/people.lock` 写入 `<MEMORY_HOME>/people/`，**禁止传入** `--space-id`、`--target`、`--link-people` 或 `--split-level`（误传返回 `INVALID_ARGUMENT`）。
+> - `--split-level {1,2}` 仅允许用于 `--from memory-file`。
+> - 业务导入（除 `legacy` 与 `people-*` 外）均须传入 `--space-id`（或同时配合 `--target`）。
+
+#### 源指纹幂等增量导入与 `--update-existing`
+
+除 `legacy` 外，所有导入卡片均在 frontmatter 写入两条相对溯源字段（**绝不写入本机绝对路径**，且受 `FORBIDDEN_SYSTEM_FIELDS` / `FORBIDDEN_PEOPLE_FIELDS` 保护，禁止 Agent 通过 `mem_write` 篡改）：
+
+- `imported_from`：相对源根目录的 POSIX 路径（如 `notes/arch.md`），多条目文件附加逻辑条目键（如 `contacts.csv#row-12`、`MEMORY.md#sec-3`、`export.json#item-1`）。
+- `imported_source_hash`：源条目规范化 LF 字节的 SHA-256 前 16 位十六进制指纹。
+
+重复运行 `memdock import` 时按以下规则执行：
+
+1. `imported_from` 匹配且 `imported_source_hash` 相同 → 自动跳过并计入 `skipped_unchanged`。
+2. `imported_from` 匹配但 `imported_source_hash` 变化 → 默认**不覆盖**已有卡片（保护在 MemDock 内人工或 Agent 修订过的内容），计入 `changed_sources` 列表并输出提示。
+3. 显式传入 `--update-existing` → 在目标空间全层（或 `people/` 全目录）定位原卡片路径**原地更新**（保留原有不可变 `id`，先将旧卡完整字节原子备份至 `private/backups/`，再写入新内容并刷新 `imported_source_hash`；不会在另一层产生重复 `id` 副本）。
+
+#### 自动挂载人↔事引用（`--link-people`）与人脉防重
+
+- **`--link-people`**（适用于 `markdown`、`obsidian`、`notion`、`json`、`memory-file`）：规划阶段扫描 `<MEMORY_HOME>/people/` 建立 `姓名/别名 -> [p_xxxx, ...]` 映射；对正文（围栏代码块外）的 `[[名称]]` / `[[别名]]`（跳过已是 `m_xxxx`/`p_xxxx` 的引用）：
+  - **唯一命中 1 人**：自动将该 `p_xxxx` 写入业务卡 frontmatter 的 `people` 列表（保持正文可读文本不变）；
+  - **命中 ≥2 名同名/同别名人物**：绝不猜测，记录至报告 `ambiguous_people_links` 供人工消歧；
+  - **0 命中**：忽略（保留普通笔记双链）。
+- **人脉导入防重**（`people-markdown` / `people-csv`）：
+  - 同归一化 `(name, org)` 视为重复并跳过（计入 `skipped_duplicates`）；
+  - 同归一化 `name` 但 `org` 不同时，自动补充 `disambiguation` 提示并将候选冲突记入报告 `potential_duplicates`。
 
 ```bash
-# 预览导入（不写任何文件）
-uv run memdock import --from obsidian \
-  --source /path/to/obsidian-vault \
+# 1) 先导入联系人 CSV（自动探测 UTF-8-SIG / UTF-8 / GB18030）
+uv run memdock import --from people-csv \
+  --source /path/to/contacts.csv \
+  --dry-run --json
+uv run memdock import --from people-csv \
+  --source /path/to/contacts.csv --json
+
+# 2) 导入 Notion 导出并自动挂载唯一人脉关联（--link-people）
+uv run memdock import --from notion \
+  --source /path/to/notion-export \
   --space-id my-project \
   --target-layer L1 \
-  --dry-run \
+  --link-people \
   --json
 
-# 正式导入（也支持 --from markdown 与 --from legacy）
-uv run memdock import --from obsidian \
-  --source /path/to/obsidian-vault \
+# 3) 拆分单个 MEMORY.md 并对已变更源条目执行带备份的原地增量更新
+uv run memdock import --from memory-file \
+  --source /path/to/MEMORY.md \
   --space-id my-project \
-  --target-layer L1 \
+  --split-level 2 \
+  --update-existing \
   --json
 ```
 
-### 6.2 `mem_index` 前缀过滤语法
+### 6.2 Agent 辅助无结构历史资料迁移指南
+
+`MemDock` 保持零外部 LLM API 依赖。对于无法直接映射为卡片的**无结构历史材料**（如长聊天记录导出、零散会议速记、口语化备忘录），推荐由宿主 Agent 按以下四步协作迁移：
+
+1. **结构化部分先走确定性 CLI**：对文件夹、Notion、JSON、CSV、人物档案等结构化源，优先让用户或 Agent 执行 `memdock import --from <format> --dry-run --json` 预览，确认无凭据告警与歧义后再落盘。
+2. **Agent 读取原始无结构片段**：在用户明确发起迁移请求后，由宿主 Agent 分段阅读原始聊天/文档，过滤寒暄与重复噪声，识别可沉淀的当前状态（`L0`）、长期事实/决策（`L1`）、背景细节（`L2`）与联系人线索（`people/`）。
+3. **输出待确认提炼清单**：向用户展示结构化草案（拟写入的空间、层级、标题、`business_fact_as_of`、是否含 `<private>` 或需 `people` 关联），**严禁静默批量入库**。
+4. **用户批准后经 `mem_write` 入库**：通过受写审批策略、密钥扫描护栏（`SECRET_DETECTED`）与写前备份（`private/backups/`）保护的 `mem_write` 分批写入。
+
+### 6.3 `mem_index` 前缀过滤语法
 
 | 前缀 | 匹配字段 | 示例 |
 | --- | --- | --- |
@@ -230,7 +287,8 @@ uv run memdock import --from obsidian \
 ### 7.1 三种 Hub 接入方式（`memdock hub`）
 
 ```bash
-# 1) 独立总控工作区（默认模式；若 config.toml 尚不存在会自动引导创建最小合法配置）
+# 1) 独立总控工作区（默认模式；若 config.toml 尚不存在会自动引导创建最小合法配置；
+#    注意：若 config.toml 已存在，修改 --people-read-only 或 --digest-read-only 需额外传入 --allow-update）
 #    --write-policy 默认 ask_all；拒绝直接复用已绑定在 [[bindings]] 中的业务工作区
 memdock hub \
   --workspace /path/to/personal-hub \

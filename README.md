@@ -195,26 +195,36 @@ Presets expand into explicit `allowed_extra_fields` in `config.toml` at `init`/`
 
 ---
 
-## Import Existing Markdown or Obsidian Notes
+## Import Existing Notes, Multi-Source Exports & Contacts
 
-Imports are strictly read-only on source files, skip `.obsidian/` and `.git/`, deduplicate colliding filenames, preserve conflicting frontmatter under `imported_*`, skip credential matches by default (`--allow-secrets` to override with warnings), and roll back cleanly on error:
+Imports are strictly read-only on source files, skip hidden dirs (`.obsidian/`, `.git/`) and symlinks, avoid secret leaks (`SECRET_DETECTED` skips matching entries by default; `--allow-secrets` overrides with warnings), and roll back cleanly on error:
 
 ```bash
-# Preview first (writes nothing)
-memdock import --from obsidian \
-  --source /path/to/obsidian-vault \
+# Business spaces: markdown | obsidian | notion | json | memory-file (plus one-shot legacy)
+memdock import --from notion \
+  --source /path/to/notion-export \
   --space-id my-project \
   --target-layer L1 \
-  --dry-run
+  --link-people \
+  --dry-run --json
 
-# Apply import
-memdock import --from obsidian \
-  --source /path/to/obsidian-vault \
+# Single MEMORY.md / CLAUDE.md split by headings (--split-level 1|2)
+memdock import --from memory-file \
+  --source /path/to/MEMORY.md \
   --space-id my-project \
-  --target-layer L1
+  --split-level 2 \
+  --update-existing
+
+# People contacts directly into ~/.memdock/people/ (people-markdown | people-csv; no --space-id)
+memdock import --from people-csv \
+  --source /path/to/contacts.csv \
+  --dry-run --json
 ```
 
-`--from markdown` and `--from legacy` are also supported.
+- **Formats**: `markdown`, `obsidian`, `notion` (strips 32-hex ID suffixes from filenames, titles, and internal `.md` links), `json` (`.json`/`.jsonl` files or directories), `memory-file`, `people-markdown`, `people-csv` (auto-detects `UTF-8-SIG` / `UTF-8` / `GB18030` and preserves unknown columns losslessly), and `legacy` (one-shot empty-target staging).
+- **`--link-people`**: Auto-attaches unambiguous `[[Name]]`/`[[Alias]]` mentions to `people` frontmatter IDs; homonyms are logged to `ambiguous_people_links` without guessing.
+- **Incremental sync**: Tracks relative `imported_from` + `imported_source_hash` (protected from agent tampering). Re-runs skip unchanged items (`skipped_unchanged`), report modified sources in `changed_sources`, and update in place with `--update-existing` (preserving original `id` + pre-update backup in `private/backups/`).
+- **Unstructured exports** (chat logs, raw transcripts): see the Agent-assisted distillation workflow in the [Operator Manual](https://github.com/littleshell112/MemDock/blob/main/docs/MANUAL.md) and [Agent Install Runbook](https://github.com/littleshell112/MemDock/blob/main/docs/INSTALL_FOR_AGENTS.md).
 
 ---
 

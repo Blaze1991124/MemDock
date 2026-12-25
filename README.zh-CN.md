@@ -194,26 +194,36 @@ memdock init --workspace /path/to/repo --space-id dev --client generic
 
 ---
 
-## 导入已有 Markdown 或 Obsidian 笔记
+## 导入已有笔记、多源数据与联系人
 
-导入过程对源目录严格只读，自动跳过 `.obsidian/` 与 `.git/`，同名文件自动去重，冲突 frontmatter 无损保留至 `imported_*`，默认跳过命中密钥规则的文件（可用 `--allow-secrets` 放行并告警），出错时自动回滚：
+导入过程对源路径严格只读，自动跳过 `.obsidian/`、`.git/` 等隐藏目录与符号链接，默认跳过命中密钥规则的条目（`SECRET_DETECTED`，可用 `--allow-secrets` 放行并告警），出错时自动原子回滚：
 
 ```bash
-# 先预览（不落盘）
-memdock import --from obsidian \
-  --source /path/to/obsidian-vault \
+# 业务空间导入：markdown | obsidian | notion | json | memory-file（另支持一次性 legacy）
+memdock import --from notion \
+  --source /path/to/notion-export \
   --space-id my-project \
   --target-layer L1 \
-  --dry-run
+  --link-people \
+  --dry-run --json
 
-# 执行导入
-memdock import --from obsidian \
-  --source /path/to/obsidian-vault \
+# 按标题拆分单个 MEMORY.md / CLAUDE.md（--split-level 1|2）
+memdock import --from memory-file \
+  --source /path/to/MEMORY.md \
   --space-id my-project \
-  --target-layer L1
+  --split-level 2 \
+  --update-existing
+
+# 联系人导入至 ~/.memdock/people/（people-markdown | people-csv；无需也不能传 --space-id）
+memdock import --from people-csv \
+  --source /path/to/contacts.csv \
+  --dry-run --json
 ```
 
-同时支持 `--from markdown` 与 `--from legacy`。
+- **多源格式**：`markdown`、`obsidian`、`notion`（剥离文件名、标题与内部 `.md` 链接末尾 32 位十六进制 ID）、`json`（`.json`/`.jsonl` 文件或目录）、`memory-file`、`people-markdown`、`people-csv`（自动探测 `UTF-8-SIG` / `UTF-8` / `GB18030` 并无损保留未知列），以及一次性空目标暂存 `legacy`。
+- **`--link-people` 自动关联**：唯一命中的 `[[姓名]]`/`[[别名]]` 自动写入 `people` frontmatter；同名歧义记录到 `ambiguous_people_links` 绝不乱猜。
+- **源指纹幂等增量同步**：以相对路径 `imported_from` + `imported_source_hash`（受系统字段保护防 Agent 篡改）追踪来源；重复运行跳过未改条目（`skipped_unchanged`），变动条目列入 `changed_sources`，传入 `--update-existing` 可保留原 `id` 并先在 `private/backups/` 备份后原地更新。
+- **无结构资料**（聊天记录等）：参阅[运维手册](https://github.com/littleshell112/MemDock/blob/main/docs/MANUAL.md)与[Agent 安装手册](https://github.com/littleshell112/MemDock/blob/main/docs/INSTALL_FOR_AGENTS.md)中的 Agent 辅助提炼流程。
 
 ---
 
