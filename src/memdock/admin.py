@@ -6,10 +6,13 @@ Strictly local human administration tool — NEVER expose any function here as a
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+import re
 import secrets
 import sys
 from typing import Any
@@ -22,7 +25,9 @@ from memdock.config import (
     load_config,
     resolve_memory_home,
 )
+from memdock.digest import load_digest_card
 from memdock.errors import ErrorCode, MemDockError
+from memdock.people import load_person_card
 from memdock.security import assert_within_root
 from memdock.writer import (
     FileLock,
@@ -32,6 +37,10 @@ from memdock.writer import (
     _utc_timestamp,
     _write_bytes_fsync,
 )
+
+_VALID_ENTITY_KINDS: frozenset[str] = frozenset({"space", "people", "digest"})
+_PEOPLE_FILENAME_RE = re.compile(r"^p_[a-f0-9]+\.md$")
+_DIGEST_FILENAME_RE = re.compile(r"^d_[a-f0-9]+\.md$")
 
 
 def _log(level: str, msg: str) -> None:
@@ -145,6 +154,75 @@ def _validate_restore_rel_path(space_root: Path, rel_path: str) -> Path:
     return assert_within_root(space_root / rel_obj, space_root)
 
 
+def _validate_entity_rel_path(
+    entity_dir: Path,
+    rel_path: str,
+    filename_re: re.Pattern[str],
+    entity_kind: str,
+) -> Path:
+    if (
+        not isinstance(rel_path, str)
+        or not rel_path
+        or "/" in rel_path
+        or "\\" in rel_path
+        or ":" in rel_path
+        or "\x00" in rel_path
+        or rel_path in {".", ".."}
+        or rel_path.startswith(".")
+        or Path(rel_path).name != rel_path
+        or not filename_re.fullmatch(rel_path)
+    ):
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"rel_path for {entity_kind} must be a single safe filename matching {filename_re.pattern}.",
+        )
+    candidate = entity_dir / rel_path
+    if candidate.is_symlink():
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Refusing symlink target for {entity_kind}: {rel_path!r}.",
+        )
+    return assert_within_root(candidate, entity_dir)
+
+
+def _scan_entity_dir_health(
+    mem_home: Path,
+    entity_dir: Path,
+    loader: Callable[[Path, Path], Any],
+) -> tuple[int, list[str]]:
+    if not entity_dir.is_dir():
+        return (0, [])
+    try:
+        resolved_dir = assert_within_root(entity_dir, mem_home)
+    except MemDockError:
+        return (0, [])
+
+    id_counts: dict[str, int] = {}
+    try:
+        with os.scandir(resolved_dir) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError:
+        return (0, [])
+
+    for entry in entries:
+        name = entry.name
+        if name.startswith(".") or not name.lower().endswith(".md"):
+            continue
+        is_link = entry.is_symlink()
+        if not is_link and not entry.is_file(follow_symlinks=False):
+            continue
+        try:
+            card = loader(resolved_dir, Path(entry.path))
+        except (MemDockError, OSError):
+            continue
+        card_id = getattr(card, "id", None)
+        if isinstance(card_id, str) and card_id:
+            id_counts[card_id] = id_counts.get(card_id, 0) + 1
+
+    duplicate_ids = sorted(cid for cid, count in id_counts.items() if count > 1)
+    return (len(id_counts), duplicate_ids)
+
+
 def _resolve_admin_space_root(mem_home: Path, space_id: str) -> Path:
     """Resolve space_root via config.toml when present, else fall back to spaces/<space_id>."""
     if (mem_home / "config.toml").is_file():
@@ -187,6 +265,8 @@ def doctor(memory_home: Path) -> dict[str, Any]:
     config_error: str | None = None
     global_read_only: bool | None = None
     profile_read_only: bool | None = None
+    people_read_only: bool | None = None
+    digest_read_only: bool | None = None
     spaces: dict[str, bool] = {}
 
     try:
@@ -197,6 +277,8 @@ def doctor(memory_home: Path) -> dict[str, Any]:
         config_valid = True
         global_read_only = cfg.read_only
         profile_read_only = cfg.profile.read_only
+        people_read_only = cfg.people.read_only
+        digest_read_only = cfg.digest.read_only
         for binding in cfg.bindings:
             spaces[binding.space_id] = binding.read_only
 
@@ -244,11 +326,24 @@ def doctor(memory_home: Path) -> dict[str, Any]:
             "issues": [{"space_id": "", "issue": "config_invalid"}],
         }
 
+    people_count, people_duplicate_ids = _scan_entity_dir_health(
+        mem_home,
+        mem_home / "people",
+        load_person_card,
+    )
+    digest_count, digest_duplicate_ids = _scan_entity_dir_health(
+        mem_home,
+        mem_home / "user" / "digest",
+        load_digest_card,
+    )
+
     healthy = bool(
         config_valid
         and not frozen
         and not has_dead_locks
         and alignment.get("aligned") is True
+        and not people_duplicate_ids
+        and not digest_duplicate_ids
     )
     return {
         "memory_home": str(mem_home),
@@ -257,6 +352,12 @@ def doctor(memory_home: Path) -> dict[str, Any]:
         "config_error": config_error,
         "global_read_only": global_read_only,
         "profile_read_only": profile_read_only,
+        "people_read_only": people_read_only,
+        "digest_read_only": digest_read_only,
+        "people_count": people_count,
+        "digest_count": digest_count,
+        "people_duplicate_ids": people_duplicate_ids,
+        "digest_duplicate_ids": digest_duplicate_ids,
         "spaces": spaces,
         "frozen": frozen,
         "frozen_reason": frozen_reason,
@@ -299,8 +400,15 @@ def list_trash(memory_home: Path) -> list[dict[str, Any]]:
         sort_ts = deleted_at or datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime(
             "%Y%m%dT%H%M%S_%fZ"
         )
+        raw_entity_kind = meta.get("entity_kind")
+        entity_kind = (
+            raw_entity_kind
+            if isinstance(raw_entity_kind, str) and raw_entity_kind.strip()
+            else "space"
+        )
         entry = {
             "filename": md_path.name,
+            "entity_kind": entity_kind,
             "space_id": meta.get("space_id"),
             "card_id": meta.get("card_id"),
             "rel_path": meta.get("rel_path"),
@@ -346,17 +454,94 @@ def restore_trash(
             "Invalid .meta.json sidecar; expected a JSON object.",
         )
 
-    space_id = meta.get("space_id")
-    rel_path = meta.get("rel_path")
-    if not isinstance(space_id, str) or not space_id.strip():
+    raw_entity_kind = meta.get("entity_kind", "space")
+    if not isinstance(raw_entity_kind, str) or raw_entity_kind not in _VALID_ENTITY_KINDS:
         raise MemDockError(
             ErrorCode.INVALID_ARGUMENT,
-            "Trash sidecar is missing a valid space_id.",
+            f"Trash sidecar has invalid entity_kind: {raw_entity_kind!r}.",
         )
+    entity_kind = raw_entity_kind
+    rel_path = meta.get("rel_path")
     if not isinstance(rel_path, str) or not rel_path.strip():
         raise MemDockError(
             ErrorCode.INVALID_ARGUMENT,
             "Trash sidecar is missing a valid rel_path.",
+        )
+
+    if entity_kind in {"people", "digest"}:
+        if entity_kind == "people":
+            entity_dir = assert_within_root(mem_home / "people", mem_home)
+            target_path = _validate_entity_rel_path(
+                entity_dir, rel_path, _PEOPLE_FILENAME_RE, "people"
+            )
+            lock_path = mem_home / "private" / "locks" / "people.lock"
+            loader: Callable[[Path, Path], Any] = load_person_card
+        else:
+            entity_dir = assert_within_root(mem_home / "user" / "digest", mem_home)
+            target_path = _validate_entity_rel_path(
+                entity_dir, rel_path, _DIGEST_FILENAME_RE, "digest"
+            )
+            lock_path = mem_home / "private" / "locks" / "digest.lock"
+            loader = load_digest_card
+
+        with FileLock(lock_path):
+            existed = target_path.exists()
+            if existed and not force:
+                raise MemDockError(
+                    ErrorCode.GUARD_FAILED,
+                    "Restore target already exists; pass --force to overwrite.",
+                )
+
+            restore_bytes = trash_path.read_bytes()
+            orig_bytes: bytes | None = None
+            backup_file: str | None = None
+            if existed:
+                orig_bytes = target_path.read_bytes()
+                backup_file = _save_pre_restore_backup(
+                    mem_home,
+                    entity_kind,
+                    str(meta.get("card_id") or target_path.stem),
+                    orig_bytes,
+                )
+
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                _atomic_write_bytes(target_path, restore_bytes)
+                entity_card = loader(entity_dir, target_path)
+            except Exception as exc:
+                with suppress(OSError):
+                    if existed and orig_bytes is not None:
+                        _atomic_write_bytes(target_path, orig_bytes)
+                    else:
+                        target_path.unlink(missing_ok=True)
+                if isinstance(exc, MemDockError):
+                    raise
+                raise MemDockError(
+                    ErrorCode.GUARD_FAILED,
+                    f"Restored {entity_kind} card failed verification and was rolled back: {type(exc).__name__}.",
+                ) from exc
+
+            trash_path.unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+
+        return {
+            "status": "restored",
+            "entity_kind": entity_kind,
+            "space_id": None,
+            "card_id": entity_card.id or meta.get("card_id"),
+            "rel_path": entity_card.rel_path,
+            "layer": entity_kind,
+            "version": entity_card.version,
+            "overwrote": existed,
+            "backup_file": backup_file,
+            "trash_file": trash_path.name,
+        }
+
+    space_id = meta.get("space_id")
+    if not isinstance(space_id, str) or not space_id.strip():
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Trash sidecar is missing a valid space_id.",
         )
 
     space_root = _resolve_admin_space_root(mem_home, space_id)
@@ -372,8 +557,8 @@ def restore_trash(
             )
 
         restore_bytes = trash_path.read_bytes()
-        orig_bytes: bytes | None = None
-        backup_file: str | None = None
+        orig_bytes = None
+        backup_file = None
         if existed:
             orig_bytes = target_path.read_bytes()
             backup_file = _save_pre_restore_backup(
@@ -405,6 +590,7 @@ def restore_trash(
 
     return {
         "status": "restored",
+        "entity_kind": "space",
         "space_id": space_id,
         "card_id": card.id or meta.get("card_id"),
         "rel_path": card.rel_path,
@@ -468,15 +654,94 @@ def list_backups(memory_home: Path) -> list[dict[str, Any]]:
 def restore_backup(
     memory_home: Path,
     backup_filename: str,
-    space_id: str,
-    rel_path: str,
+    space_id: str | None = None,
+    rel_path: str = "",
     *,
+    target_kind: str = "space",
     force: bool = False,
 ) -> dict[str, Any]:
-    """Restore a `.md` backup from `private/backups/` into a validated space path."""
+    """Restore a `.md` backup from `private/backups/` into a validated space, people, or digest path."""
+    if not isinstance(target_kind, str) or target_kind not in _VALID_ENTITY_KINDS:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"target_kind must be one of: {', '.join(sorted(_VALID_ENTITY_KINDS))}.",
+        )
+
     mem_home = canonical_path(memory_home)
     backups_dir = mem_home / "private" / "backups"
     backup_path = _validate_single_md_filename(backup_filename, backups_dir, "backup")
+
+    if target_kind in {"people", "digest"}:
+        if target_kind == "people":
+            entity_dir = assert_within_root(mem_home / "people", mem_home)
+            target_path = _validate_entity_rel_path(
+                entity_dir, rel_path, _PEOPLE_FILENAME_RE, "people"
+            )
+            lock_path = mem_home / "private" / "locks" / "people.lock"
+            loader: Callable[[Path, Path], Any] = load_person_card
+        else:
+            entity_dir = assert_within_root(mem_home / "user" / "digest", mem_home)
+            target_path = _validate_entity_rel_path(
+                entity_dir, rel_path, _DIGEST_FILENAME_RE, "digest"
+            )
+            lock_path = mem_home / "private" / "locks" / "digest.lock"
+            loader = load_digest_card
+
+        with FileLock(lock_path):
+            existed = target_path.exists()
+            if existed and not force:
+                raise MemDockError(
+                    ErrorCode.GUARD_FAILED,
+                    "Restore target already exists; pass --force to overwrite.",
+                )
+
+            backup_bytes = backup_path.read_bytes()
+            orig_bytes: bytes | None = None
+            pre_restore_backup: str | None = None
+            if existed:
+                orig_bytes = target_path.read_bytes()
+                pre_restore_backup = _save_pre_restore_backup(
+                    mem_home,
+                    target_kind,
+                    target_path.stem,
+                    orig_bytes,
+                )
+
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                _atomic_write_bytes(target_path, backup_bytes)
+                entity_card = loader(entity_dir, target_path)
+            except Exception as exc:
+                with suppress(OSError):
+                    if existed and orig_bytes is not None:
+                        _atomic_write_bytes(target_path, orig_bytes)
+                    else:
+                        target_path.unlink(missing_ok=True)
+                if isinstance(exc, MemDockError):
+                    raise
+                raise MemDockError(
+                    ErrorCode.GUARD_FAILED,
+                    f"Restored {target_kind} backup failed verification and was rolled back: {type(exc).__name__}.",
+                ) from exc
+
+        return {
+            "status": "restored",
+            "entity_kind": target_kind,
+            "space_id": None,
+            "card_id": entity_card.id,
+            "rel_path": entity_card.rel_path,
+            "layer": target_kind,
+            "version": entity_card.version,
+            "overwrote": existed,
+            "backup_file": backup_path.name,
+            "pre_restore_backup": pre_restore_backup,
+        }
+
+    if not isinstance(space_id, str) or not space_id.strip():
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "space_id is required when target_kind is 'space'.",
+        )
 
     space_root = _resolve_admin_space_root(mem_home, space_id)
     target_path = _validate_restore_rel_path(space_root, rel_path)
@@ -491,8 +756,8 @@ def restore_backup(
             )
 
         backup_bytes = backup_path.read_bytes()
-        orig_bytes: bytes | None = None
-        pre_restore_backup: str | None = None
+        orig_bytes = None
+        pre_restore_backup = None
         if existed:
             orig_bytes = target_path.read_bytes()
             pre_restore_backup = _save_pre_restore_backup(
@@ -521,6 +786,7 @@ def restore_backup(
 
     return {
         "status": "restored",
+        "entity_kind": "space",
         "space_id": space_id,
         "card_id": card.id,
         "rel_path": card.rel_path,
@@ -602,7 +868,17 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Single-segment card .md filename in private/backups/ (config/*.toml is not restorable here).",
     )
-    p_b_res.add_argument("--space-id", required=True)
+    p_b_res.add_argument(
+        "--target-kind",
+        choices=("space", "people", "digest"),
+        default="space",
+        help="Target store for restore: space (default), people, or digest.",
+    )
+    p_b_res.add_argument(
+        "--space-id",
+        default=None,
+        help="Target space_id (required when --target-kind is space; omitted for people/digest).",
+    )
     p_b_res.add_argument("--rel-path", required=True)
     p_b_res.add_argument("--force", action="store_true", help="Overwrite existing target after backup.")
     p_b_res.add_argument("--json", action="store_true")
@@ -633,7 +909,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"[{state}] config_valid={res['config_valid']} frozen={res['frozen']} "
                     f"locks={len(res['locks'])} trash={res['trash_count']} "
-                    f"backups={res['backup_count']} aligned={res['alignment']['aligned']}"
+                    f"backups={res['backup_count']} people={res['people_count']} "
+                    f"digest={res['digest_count']} aligned={res['alignment']['aligned']}"
                 )
             return 0 if res["healthy"] else 2
 
@@ -651,11 +928,16 @@ def main(argv: list[str] | None = None) -> int:
                         )
                 return 0
             res = restore_trash(memory_home, args.file, force=bool(args.force))
-            _log("INFO", f"Restored trash '{res['trash_file']}' -> {res['space_id']}:{res['rel_path']}.")
+            target_label = (
+                f"{res['space_id']}:{res['rel_path']}"
+                if res.get("space_id")
+                else f"{res['layer']}:{res['rel_path']}"
+            )
+            _log("INFO", f"Restored trash '{res['trash_file']}' -> {target_label}.")
             if args.json:
                 _emit_json(res)
             else:
-                print(f"RESTORED: {res['space_id']}:{res['rel_path']} (id={res['card_id']}, overwrote={res['overwrote']})")
+                print(f"RESTORED: {target_label} (id={res['card_id']}, overwrote={res['overwrote']})")
             return 0
 
         if args.command == "backups":
@@ -673,13 +955,19 @@ def main(argv: list[str] | None = None) -> int:
                 args.file,
                 args.space_id,
                 args.rel_path,
+                target_kind=args.target_kind,
                 force=bool(args.force),
             )
-            _log("INFO", f"Restored backup '{res['backup_file']}' -> {res['space_id']}:{res['rel_path']}.")
+            target_label = (
+                f"{res['space_id']}:{res['rel_path']}"
+                if res.get("space_id")
+                else f"{res['layer']}:{res['rel_path']}"
+            )
+            _log("INFO", f"Restored backup '{res['backup_file']}' -> {target_label}.")
             if args.json:
                 _emit_json(res)
             else:
-                print(f"RESTORED: {res['space_id']}:{res['rel_path']} (id={res['card_id']}, overwrote={res['overwrote']})")
+                print(f"RESTORED: {target_label} (id={res['card_id']}, overwrote={res['overwrote']})")
             return 0
 
         if args.command == "unlock":

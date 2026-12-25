@@ -17,6 +17,7 @@ from memdock import __version__
 from memdock import admin as admin_mod
 from memdock import benchmark as benchmark_mod
 from memdock import bind as bind_mod
+from memdock import overview as overview_mod
 from memdock import server as server_mod
 from memdock.adapters import (
     VALID_LANGS,
@@ -261,6 +262,8 @@ def _build_top_parser() -> argparse.ArgumentParser:
     sub.add_parser("curate", help="Configure a dedicated profile_curation workspace.")
     sub.add_parser("verify", help="Verify all workspace bindings and client configs are aligned.")
     sub.add_parser("doctor", help="Check config, freeze state, locks, counts, and alignment.")
+    sub.add_parser("overview", help="Summarize spaces, people, and digests (optionally write user/catalog.md).")
+    sub.add_parser("dream-audit", help="Run a strictly read-only offline audit for recent changes and link health.")
     sub.add_parser("trash", help="Inspect or restore soft-deleted cards in private/trash/.")
     sub.add_parser("backups", help="Inspect or restore pre-write backups in private/backups/.")
     sub.add_parser("unlock", help="Remove stale dead-PID lockfiles in private/locks/.")
@@ -1093,6 +1096,10 @@ def main(argv: list[str] | None = None) -> int:
         return bind_mod.main([subcmd, *rest])
     if subcmd in _ADMIN_DELEGATED:
         return admin_mod.main([subcmd, *rest])
+    if subcmd == "overview":
+        return overview_mod.main_overview(rest)
+    if subcmd == "dream-audit":
+        return overview_mod.main_dream_audit(rest)
     if subcmd == "serve":
         return server_mod.main(rest)
     if subcmd == "bench":
