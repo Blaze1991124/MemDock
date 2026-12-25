@@ -627,3 +627,461 @@ def test_rendered_output_secret_scan_catches_extra_updates_and_title_fallback(
     assert fake_token not in err_allow
     assert fake_token not in str(res_allow)
     assert len(scan_space_cards(home, "allow_demo", space_root=target_allow)) == 2
+
+
+# ---------------------------------------------------------------------------
+# Task 2: Business Multi-Source Adapters (notion, json, memory-file)
+# ---------------------------------------------------------------------------
+
+
+def test_import_notion_directory_strips_32hex_links_incremental_and_link_people(
+    tmp_path: Path,
+) -> None:
+    from memdock.importers import import_notion_directory
+
+    home = tmp_path / "memory_home"
+    _write_person_card(
+        home,
+        person_id="p_11111111",
+        name="Alice Zhang",
+        aliases=["Alice"],
+    )
+
+    notion_dir = tmp_path / "notion_export"
+    sub_dir = notion_dir / "Sub Folder 11111111222233334444555566667777"
+    sub_dir.mkdir(parents=True)
+    hidden_dir = notion_dir / ".notion_meta"
+    hidden_dir.mkdir()
+    (hidden_dir / "ignored.md").write_text("# Hidden\n", encoding="utf-8")
+    (notion_dir / ".DS_Store").write_text("junk", encoding="utf-8")
+
+    spec_id = "4a8f1234567890abcdef1234567890ab"
+    sub_id = "aaaa1111bbbb2222cccc3333dddd4444"
+    spec_file = notion_dir / f"Project Spec {spec_id}.md"
+    spec_raw = (
+        f"# Project Spec {spec_id}\n\n"
+        "Owner: [[Alice Zhang]].\n"
+        f"See [Sub Page](Sub%20Folder%2011111111222233334444555566667777/Sub%20Page%20{sub_id}.md#details) "
+        f"and [Ext](https://example.com/Note%20{spec_id}.md).\n\n"
+        "```markdown\n"
+        f"# Code Heading {spec_id}\n"
+        f"[Code Link](Other%20{sub_id}.md)\n"
+        "```\n"
+    )
+    spec_file.write_text(spec_raw, encoding="utf-8", newline="\n")
+
+    sub_file = sub_dir / f"Sub Page {sub_id}.md"
+    sub_raw = (
+        "---\n"
+        f"title: Sub Page {sub_id}\n"
+        "---\n\n"
+        "Detailed design notes.\n"
+    )
+    sub_file.write_text(sub_raw, encoding="utf-8", newline="\n")
+
+    target = home / "spaces" / "notion_proj"
+    res = import_notion_directory(
+        source_dir=notion_dir,
+        target_space_root=target,
+        memory_home=home,
+        space_id="notion_proj",
+        target_layer="L1",
+        link_people=True,
+    )
+    assert res["dry_run"] is False
+    assert res["imported_count"] == 2
+    assert sorted(res["imported_files"]) == ["L1/Project Spec.md", "L1/Sub Page.md"]
+    assert res["skipped_hidden"] >= 2
+    assert res["linked_people_count"] == 1
+
+    cards = {c.title: c for c in scan_space_cards(home, "notion_proj", space_root=target)}
+    assert set(cards.keys()) == {"Project Spec", "Sub Page"}
+
+    spec_card = cards["Project Spec"]
+    assert spec_card.frontmatter["imported_from"] == f"Project Spec {spec_id}.md"
+    assert spec_card.frontmatter["imported_source_hash"] == compute_source_hash(spec_raw)
+    assert spec_card.frontmatter["people"] == ["p_11111111"]
+    assert f"# Project Spec {spec_id}" not in spec_card.body
+    assert "# Project Spec\n" in spec_card.body
+    assert "(Sub%20Folder/Sub%20Page.md#details)" in spec_card.body
+    assert f"(https://example.com/Note%20{spec_id}.md)" in spec_card.body
+    assert f"# Code Heading {spec_id}" in spec_card.body
+    assert f"[Code Link](Other%20{sub_id}.md)" in spec_card.body
+
+    sub_card = cards["Sub Page"]
+    assert sub_card.frontmatter["imported_from"] == (
+        f"Sub Folder 11111111222233334444555566667777/Sub Page {sub_id}.md"
+    )
+    assert sub_card.frontmatter["imported_source_hash"] == compute_source_hash(sub_raw)
+
+    # Idempotent re-import
+    second = import_notion_directory(
+        source_dir=notion_dir,
+        target_space_root=target,
+        memory_home=home,
+        space_id="notion_proj",
+        link_people=True,
+    )
+    assert second["imported_count"] == 0
+    assert second["skipped_unchanged"] == 2
+
+    # Modify source and verify changed_sources + update_existing
+    spec_file.write_text(spec_raw + "\nUpdated note.\n", encoding="utf-8", newline="\n")
+    third = import_notion_directory(
+        source_dir=notion_dir,
+        target_space_root=target,
+        memory_home=home,
+        space_id="notion_proj",
+        update_existing=False,
+    )
+    assert third["changed_sources"] == [f"Project Spec {spec_id}.md"]
+    assert third["updated_count"] == 0
+
+    fourth = import_notion_directory(
+        source_dir=notion_dir,
+        target_space_root=target,
+        memory_home=home,
+        space_id="notion_proj",
+        update_existing=True,
+    )
+    assert fourth["updated_count"] == 1
+    assert fourth["skipped_unchanged"] == 1
+    updated_spec = load_card("notion_proj", target, spec_card.file_path)
+    assert updated_spec.id == spec_card.id
+    assert "Updated note." in updated_spec.body
+
+
+def test_import_json_source_formats_dates_tags_secrets_and_incremental(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+    from memdock.importers import import_json_source
+
+    home = tmp_path / "memory_home"
+    _write_person_card(home, person_id="p_11111111", name="Alice Zhang")
+    fake_token = "ghp_" + "C3" * 18
+
+    # 1. JSON with {"memories": [...]} + empty item + secret item + date normalization
+    mem_json = tmp_path / "memories.json"
+    mem_payload = {
+        "memories": [
+            {
+                "title": "API Decision",
+                "content": "Use stdio MCP with [[Alice Zhang]].",
+                "tags": ["arch", "mcp"],
+                "created_at": "2026-11-01T09:30:00Z",
+                "updated_at": "2026-12-01T10:15:30+08:00",
+            },
+            {
+                "text": "First sentence is derived when title is omitted and it is quite long so truncation happens cleanly.",
+                "date": "2026-10-15",
+                "tags": "ops, release",
+            },
+            {
+                "title": "Empty",
+                "content": "   ",
+            },
+            {
+                "summary": "Leaked Cred",
+                "memory": f"token={fake_token}",
+            },
+        ]
+    }
+    mem_json.write_text(json.dumps(mem_payload, ensure_ascii=False), encoding="utf-8")
+
+    target = home / "spaces" / "json_proj"
+    res = import_json_source(
+        source_path=mem_json,
+        target_space_root=target,
+        memory_home=home,
+        space_id="json_proj",
+        target_layer="L1",
+        link_people=True,
+    )
+    err = capsys.readouterr().err
+    assert res["imported_count"] == 2
+    assert res["skipped_secrets"] == 1
+    assert res["skipped_count"] >= 2
+    assert res["linked_people_count"] == 1
+    assert fake_token not in err
+    assert fake_token not in str(res)
+
+    cards = {
+        c.frontmatter["imported_from"]: c
+        for c in scan_space_cards(home, "json_proj", space_root=target)
+    }
+    assert set(cards.keys()) == {"memories.json#item-1", "memories.json#item-2"}
+
+    c1 = cards["memories.json#item-1"]
+    assert c1.title == "API Decision"
+    assert c1.tags == ("arch", "mcp")
+    assert c1.business_fact_as_of == "2026-11-01"
+    assert c1.updated == "2026-12-01"
+    assert c1.frontmatter["people"] == ["p_11111111"]
+
+    c2 = cards["memories.json#item-2"]
+    assert len(c2.title) <= 60
+    assert c2.title.startswith("First sentence is derived")
+    assert c2.business_fact_as_of == "2026-10-15"
+    assert c2.tags == ("ops", "release")
+
+    # allow_secrets=True imports the secret item
+    allow_target = home / "spaces" / "json_allow"
+    res_allow = import_json_source(
+        source_path=mem_json,
+        target_space_root=allow_target,
+        memory_home=home,
+        space_id="json_allow",
+        allow_secrets=True,
+    )
+    err_allow = capsys.readouterr().err
+    assert res_allow["imported_count"] == 3
+    assert res_allow["skipped_secrets"] == 0
+    assert len(res_allow["allowed_secret_files"]) == 1
+    assert fake_token not in err_allow
+
+    # 2. Directory containing top-level JSON list + JSONL + hidden/non-json ignored
+    dir_src = tmp_path / "json_dir"
+    dir_src.mkdir()
+    (dir_src / ".hidden.json").write_text("[]", encoding="utf-8")
+    (dir_src / "readme.txt").write_text("ignore", encoding="utf-8")
+    (dir_src / "list.json").write_text(
+        json.dumps([{"name": "List Item", "body": "From list."}]),
+        encoding="utf-8",
+    )
+    (dir_src / "stream.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"title": "Line 1", "note": "First JSONL note."}),
+                "",
+                json.dumps({"title": "Line 2", "content": "Second JSONL note."}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    dir_target = home / "spaces" / "json_dir_proj"
+    res_dir = import_json_source(
+        source_path=dir_src,
+        target_space_root=dir_target,
+        memory_home=home,
+        space_id="json_dir_proj",
+        target_layer="L2",
+    )
+    assert res_dir["imported_count"] == 3
+    dir_cards = {
+        c.frontmatter["imported_from"]: c
+        for c in scan_space_cards(home, "json_dir_proj", space_root=dir_target)
+    }
+    assert set(dir_cards.keys()) == {
+        "list.json#item-1",
+        "stream.jsonl#item-1",
+        "stream.jsonl#item-2",
+    }
+
+    # Incremental re-import & update_existing on single-object JSON
+    single_json = tmp_path / "single.json"
+    single_json.write_text(
+        json.dumps({"title": "Single", "content": "v1"}),
+        encoding="utf-8",
+    )
+    single_target = home / "spaces" / "json_single"
+    assert (
+        import_json_source(
+            source_path=single_json,
+            target_space_root=single_target,
+            memory_home=home,
+            space_id="json_single",
+        )["imported_count"]
+        == 1
+    )
+    assert (
+        import_json_source(
+            source_path=single_json,
+            target_space_root=single_target,
+            memory_home=home,
+            space_id="json_single",
+        )["skipped_unchanged"]
+        == 1
+    )
+    single_json.write_text(
+        json.dumps({"title": "Single", "content": "v2"}),
+        encoding="utf-8",
+    )
+    upd = import_json_source(
+        source_path=single_json,
+        target_space_root=single_target,
+        memory_home=home,
+        space_id="json_single",
+        update_existing=True,
+    )
+    assert upd["updated_count"] == 1
+    assert "v2" in scan_space_cards(home, "json_single", space_root=single_target)[0].body
+
+    # Invalid JSON / unsupported root type rejected with INVALID_ARGUMENT
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(MemDockError) as exc_bad:
+        import_json_source(
+            source_path=bad_json,
+            target_space_root=single_target,
+            memory_home=home,
+            space_id="json_single",
+        )
+    assert exc_bad.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    scalar_json = tmp_path / "scalar.json"
+    scalar_json.write_text('"just a string"', encoding="utf-8")
+    with pytest.raises(MemDockError) as exc_scalar:
+        import_json_source(
+            source_path=scalar_json,
+            target_space_root=single_target,
+            memory_home=home,
+            space_id="json_single",
+        )
+    assert exc_scalar.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+
+def test_import_memory_file_auto_split_levels_fences_and_incremental(
+    tmp_path: Path,
+) -> None:
+    from memdock.importers import import_memory_file
+
+    home = tmp_path / "memory_home"
+    _write_person_card(home, person_id="p_11111111", name="Alice Zhang")
+
+    # Case 1: Single # title + multiple ## sections + fenced headings ignored
+    mem_md = tmp_path / "MEMORY.md"
+    mem_md.write_text(
+        "# Project Memory\n\n"
+        "## Architecture\n"
+        "Core runtime uses stdio MCP.\n\n"
+        "```bash\n"
+        "# bash comment should not split\n"
+        "## another fenced heading\n"
+        "```\n\n"
+        "~~~\n"
+        "## tilde fenced heading\n"
+        "~~~\n\n"
+        "## Team Notes\n"
+        "Reviewed with [[Alice Zhang]].\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    target = home / "spaces" / "mem_proj"
+    res = import_memory_file(
+        source_path=mem_md,
+        target_space_root=target,
+        memory_home=home,
+        space_id="mem_proj",
+        link_people=True,
+    )
+    assert res["imported_count"] == 2
+    assert res["linked_people_count"] == 1
+
+    cards = {
+        c.frontmatter["imported_from"]: c
+        for c in scan_space_cards(home, "mem_proj", space_root=target)
+    }
+    assert set(cards.keys()) == {"MEMORY.md#sec-1", "MEMORY.md#sec-2"}
+    assert cards["MEMORY.md#sec-1"].title == "Architecture"
+    assert "# bash comment should not split" in cards["MEMORY.md#sec-1"].body
+    assert "## tilde fenced heading" in cards["MEMORY.md#sec-1"].body
+    assert cards["MEMORY.md#sec-2"].title == "Team Notes"
+    assert cards["MEMORY.md#sec-2"].frontmatter["people"] == ["p_11111111"]
+
+    # Idempotent re-import
+    assert (
+        import_memory_file(
+            source_path=mem_md,
+            target_space_root=target,
+            memory_home=home,
+            space_id="mem_proj",
+        )["skipped_unchanged"]
+        == 2
+    )
+
+    # Modify only section 2 and re-import with --update-existing
+    mem_md.write_text(
+        mem_md.read_text(encoding="utf-8") + "Added follow-up.\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    upd = import_memory_file(
+        source_path=mem_md,
+        target_space_root=target,
+        memory_home=home,
+        space_id="mem_proj",
+        update_existing=True,
+    )
+    assert upd["updated_count"] == 1
+    assert upd["skipped_unchanged"] == 1
+    sec2_after = load_card(
+        "mem_proj", target, cards["MEMORY.md#sec-2"].file_path
+    )
+    assert sec2_after.id == cards["MEMORY.md#sec-2"].id
+    assert "Added follow-up." in sec2_after.body
+
+    # Case 2: Preamble prose + multiple H1 sections (auto-detect level 1) + explicit split_level=2
+    claude_md = tmp_path / "CLAUDE.md"
+    claude_md.write_text(
+        "General guidance preamble.\n\n"
+        "# Build\n"
+        "Use uv run pytest.\n\n"
+        "## Build Detail\n"
+        "Run offline tests.\n\n"
+        "# Style\n"
+        "Keep functions small.\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    target_h1 = home / "spaces" / "claude_h1"
+    res_h1 = import_memory_file(
+        source_path=claude_md,
+        target_space_root=target_h1,
+        memory_home=home,
+        space_id="claude_h1",
+    )
+    assert res_h1["imported_count"] == 3
+    h1_cards = {
+        c.frontmatter["imported_from"]: c
+        for c in scan_space_cards(home, "claude_h1", space_root=target_h1)
+    }
+    assert set(h1_cards.keys()) == {
+        "CLAUDE.md#sec-0",
+        "CLAUDE.md#sec-1",
+        "CLAUDE.md#sec-2",
+    }
+    assert h1_cards["CLAUDE.md#sec-0"].title == "CLAUDE"
+    assert "General guidance preamble." in h1_cards["CLAUDE.md#sec-0"].body
+    assert "## Build Detail" in h1_cards["CLAUDE.md#sec-1"].body
+
+    # Explicit split_level=2
+    target_h2 = home / "spaces" / "claude_h2"
+    res_h2 = import_memory_file(
+        source_path=claude_md,
+        target_space_root=target_h2,
+        memory_home=home,
+        space_id="claude_h2",
+        split_level=2,
+    )
+    assert res_h2["imported_count"] == 2
+    h2_cards = {
+        c.frontmatter["imported_from"]: c
+        for c in scan_space_cards(home, "claude_h2", space_root=target_h2)
+    }
+    assert set(h2_cards.keys()) == {"CLAUDE.md#sec-0", "CLAUDE.md#sec-1"}
+    assert h2_cards["CLAUDE.md#sec-1"].title == "Build Detail"
+
+    # Invalid split_level rejected
+    with pytest.raises(MemDockError) as exc_level:
+        import_memory_file(
+            source_path=claude_md,
+            target_space_root=target_h2,
+            memory_home=home,
+            space_id="claude_h2",
+            split_level=3,
+        )
+    assert exc_level.value.code == ErrorCode.INVALID_ARGUMENT.value

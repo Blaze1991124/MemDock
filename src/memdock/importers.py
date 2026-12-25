@@ -7,6 +7,7 @@ from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import date
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -24,7 +25,7 @@ from memdock.cards import (
 )
 from memdock.config import HubConfig, ProfileConfig, canonical_path
 from memdock.errors import ErrorCode, MemDockError
-from memdock.frontmatter import parse_document, update_frontmatter_lines
+from memdock.frontmatter import parse_document, render_new_card, update_frontmatter_lines
 from memdock.index import normalize_text
 from memdock.people import PeopleStore, PersonCard
 from memdock.secret_scan import format_findings, scan_card_text
@@ -44,12 +45,33 @@ _ENTITY_ID_RE = re.compile(r"^[mp]_[a-f0-9]+$")
 _PROTECTED_EXTRA_KEYS: frozenset[str] = frozenset(
     {"id", "layer", "imported_from", "imported_source_hash"}
 )
+_UTF8_BOM = b"\xef\xbb\xbf"
+_NOTION_ID_SUFFIX_RE = re.compile(r"(?:[\s_-]+)[0-9a-fA-F]{32}$")
+_NOTION_LINK_ID_SUFFIX_RE = re.compile(r"(?:%20|[\s_-])+[0-9a-fA-F]{32}$")
+_MD_LINK_RE = re.compile(
+    r"(!?\[[^\]\r\n]*\]\()(<[^>\r\n]+>|[^\s()\r\n]+(?:\([^\s()\r\n]*\)[^\s()\r\n]*)*)((?:[ \t]+(?:\"[^\r\n\"]*\"|'[^\r\n']*'))?\))"
+)
+_URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_H1_HEADING_RE = re.compile(r"^([ \t]*#[ \t]+)(.+?)([ \t]*#*[ \t]*)$")
+_ATX_H1_RE = re.compile(r"^#[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_ATX_H2_RE = re.compile(r"^##[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_ATX_ANY_HEADING_RE = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_ISO_DATE_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$"
+)
+_JSON_CONTAINER_KEYS: tuple[str, ...] = ("items", "memories", "records", "entries")
+_JSON_CONTENT_KEYS: tuple[str, ...] = ("content", "text", "memory", "body", "note")
+_JSON_TITLE_KEYS: tuple[str, ...] = ("title", "summary", "name")
+_JSON_ALLOWED_SUFFIXES: frozenset[str] = frozenset({".json", ".jsonl"})
 
 __all__ = [
     "ImportSourceItem",
     "build_people_lookup",
     "compute_source_hash",
     "import_business_items",
+    "import_json_source",
+    "import_memory_file",
+    "import_notion_directory",
     "resolve_people_links",
 ]
 
@@ -63,6 +85,7 @@ class ImportSourceItem:
     suggested_rel: Path
     title_fallback: str
     extra_updates: dict[str, Any] = field(default_factory=dict)
+    source_hash: str | None = None
 
 
 def _log(level: str, message: str) -> None:
@@ -387,7 +410,11 @@ def import_business_items(
 
         for item in items:
             raw_text = item.raw_text[1:] if item.raw_text.startswith("\ufeff") else item.raw_text
-            source_hash = compute_source_hash(raw_text)
+            source_hash = (
+                item.source_hash
+                if item.source_hash is not None
+                else compute_source_hash(raw_text)
+            )
 
             raw_findings = scan_card_text(raw_text)
             if raw_findings and _handle_secret_findings(item.source_key, raw_findings):
@@ -675,3 +702,670 @@ def import_business_items(
         "warning_count": len(warnings),
         "warnings": warnings,
     }
+
+
+def _validate_target_and_space(target_layer: str, space_id: str) -> None:
+    if target_layer not in {"L1", "L2"}:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Invalid target_layer {target_layer!r}: expected 'L1' or 'L2'.",
+        )
+    _validate_space_id(space_id)
+    if space_id.lower() == "private":
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Reserved space_id 'private' is not allowed.",
+        )
+
+
+def _is_inside_or_equal(candidate: Path, root: Path) -> bool:
+    cand_norm = os.path.normcase(os.path.realpath(os.fspath(candidate)))
+    root_norm = os.path.normcase(os.path.realpath(os.fspath(root)))
+    try:
+        return os.path.commonpath([cand_norm, root_norm]) == root_norm
+    except ValueError:
+        return False
+
+
+def _assert_non_overlapping(resolved_source: Path, target_space_root: Path) -> None:
+    resolved_target = Path(os.path.realpath(os.fspath(target_space_root)))
+    if _is_inside_or_equal(resolved_target, resolved_source) or _is_inside_or_equal(
+        resolved_source, resolved_target
+    ):
+        raise MemDockError(
+            ErrorCode.GUARD_FAILED,
+            "Source path and target space directory must not overlap.",
+        )
+
+
+def _validate_source_dir(source_dir: Path) -> Path:
+    if source_dir.is_symlink() or not source_dir.is_dir():
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Source directory does not exist or is not a directory.",
+        )
+    return Path(os.path.realpath(os.fspath(source_dir)))
+
+
+def _validate_source_file(
+    source_path: Path,
+    *,
+    allowed_suffixes: frozenset[str],
+) -> Path:
+    if source_path.is_symlink() or not source_path.is_file():
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Source file does not exist or is not a regular file.",
+        )
+    if source_path.suffix.lower() not in allowed_suffixes:
+        expected = ", ".join(sorted(allowed_suffixes))
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Unsupported source file extension {source_path.suffix!r}: expected {expected}.",
+        )
+    return Path(os.path.realpath(os.fspath(source_path)))
+
+
+def _read_utf8_text(file_path: Path, label: str) -> str:
+    raw_bytes = file_path.read_bytes()
+    if raw_bytes.startswith(_UTF8_BOM):
+        raw_bytes = raw_bytes[len(_UTF8_BOM) :]
+    try:
+        return raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Source file is not valid UTF-8: {label}",
+        ) from exc
+
+
+def _collect_directory_files(
+    resolved_source: Path,
+    *,
+    allowed_suffixes: frozenset[str],
+) -> tuple[list[tuple[Path, str, Path]], int, int]:
+    """Walk resolved_source read-only, skipping hidden entries, symlinks, and disallowed types."""
+    source_files: list[tuple[Path, str, Path]] = []
+    skipped_hidden = 0
+    skipped_count = 0
+
+    for current_root, dirnames, filenames in os.walk(resolved_source, followlinks=False):
+        current_dir = Path(current_root)
+        kept_dirs: list[str] = []
+        for dirname in sorted(dirnames):
+            dir_path = current_dir / dirname
+            if dirname.startswith("."):
+                skipped_hidden += 1
+                skipped_count += 1
+                continue
+            if dir_path.is_symlink():
+                skipped_count += 1
+                continue
+            kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
+
+        for filename in sorted(filenames):
+            file_path = current_dir / filename
+            if filename.startswith("."):
+                skipped_hidden += 1
+                skipped_count += 1
+                continue
+            if file_path.is_symlink():
+                skipped_count += 1
+                continue
+            if Path(filename).suffix.lower() not in allowed_suffixes:
+                skipped_count += 1
+                continue
+            rel = file_path.relative_to(resolved_source)
+            source_files.append((rel, rel.as_posix(), file_path))
+
+    source_files.sort(key=lambda item: item[1])
+    return source_files, skipped_count, skipped_hidden
+
+
+def _strip_notion_suffix(text: str, *, link_mode: bool = False) -> str:
+    pattern = _NOTION_LINK_ID_SUFFIX_RE if link_mode else _NOTION_ID_SUFFIX_RE
+    stripped = pattern.sub("", text)
+    if not link_mode:
+        stripped = stripped.strip()
+    return stripped if stripped else text
+
+
+def _rewrite_notion_link_target(target: str) -> str:
+    wrapped = target.startswith("<") and target.endswith(">") and len(target) >= 2
+    inner = target[1:-1] if wrapped else target
+
+    if "#" in inner:
+        path_part, frag = inner.split("#", 1)
+        frag_suffix = f"#{frag}"
+    else:
+        path_part, frag_suffix = inner, ""
+
+    if (
+        not path_part
+        or _URL_SCHEME_RE.match(path_part)
+        or path_part.startswith("//")
+        or not path_part.lower().endswith(".md")
+    ):
+        return target
+
+    parts = path_part.split("/")
+    new_parts: list[str] = []
+    for idx, seg in enumerate(parts):
+        if idx < len(parts) - 1:
+            if seg in ("", ".", ".."):
+                new_parts.append(seg)
+            else:
+                new_parts.append(_strip_notion_suffix(seg, link_mode=True))
+        else:
+            stem = seg[:-3]
+            ext = seg[-3:]
+            new_parts.append(_strip_notion_suffix(stem, link_mode=True) + ext)
+
+    rebuilt = "/".join(new_parts) + frag_suffix
+    return f"<{rebuilt}>" if wrapped else rebuilt
+
+
+def _clean_notion_body(body: str) -> str:
+    out_lines: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    seen_first_content = False
+
+    for raw_line in _split_lines_keep_endings(body):
+        eol = ""
+        if raw_line.endswith("\r\n"):
+            eol = "\r\n"
+            line_no_eol = raw_line[:-2]
+        elif raw_line.endswith("\n") or raw_line.endswith("\r"):
+            eol = raw_line[-1]
+            line_no_eol = raw_line[:-1]
+        else:
+            line_no_eol = raw_line
+
+        in_fence = fence_char is not None
+        fence_char, fence_len, is_fence_line = _update_fence_state(
+            line_no_eol, fence_char, fence_len
+        )
+        if in_fence or is_fence_line:
+            out_lines.append(raw_line)
+            continue
+
+        cleaned_line = line_no_eol
+        if not seen_first_content and cleaned_line.strip():
+            seen_first_content = True
+            h1_match = _H1_HEADING_RE.match(cleaned_line)
+            if h1_match is not None:
+                prefix, heading_text, trailing = (
+                    h1_match.group(1),
+                    h1_match.group(2),
+                    h1_match.group(3),
+                )
+                stripped_heading = _strip_notion_suffix(heading_text)
+                if stripped_heading != heading_text:
+                    cleaned_line = f"{prefix}{stripped_heading}{trailing}"
+
+        cleaned_line = _MD_LINK_RE.sub(
+            lambda m: f"{m.group(1)}{_rewrite_notion_link_target(m.group(2))}{m.group(3)}",
+            cleaned_line,
+        )
+        out_lines.append(cleaned_line + eol)
+
+    return "".join(out_lines)
+
+
+def import_notion_directory(
+    *,
+    source_dir: Path,
+    target_space_root: Path,
+    memory_home: Path,
+    space_id: str,
+    target_layer: str = "L1",
+    dry_run: bool = False,
+    allow_secrets: bool = False,
+    link_people: bool = False,
+    update_existing: bool = False,
+) -> dict[str, Any]:
+    """Import a Notion Markdown export directory, stripping 32-hex IDs from filenames, titles, and links."""
+    _validate_target_and_space(target_layer, space_id)
+    resolved_source = _validate_source_dir(source_dir)
+    _assert_non_overlapping(resolved_source, target_space_root)
+
+    source_files, skipped_count, skipped_hidden = _collect_directory_files(
+        resolved_source,
+        allowed_suffixes=frozenset({".md"}),
+    )
+
+    items: list[ImportSourceItem] = []
+    for rel, rel_posix, src_path in source_files:
+        raw_text = _read_utf8_text(src_path, rel_posix)
+        orig_hash = compute_source_hash(raw_text)
+
+        clean_dirs = [_strip_notion_suffix(part) for part in rel.parts[:-1]]
+        clean_stem = _strip_notion_suffix(rel.stem)
+        suggested_rel = (
+            Path(*clean_dirs, f"{clean_stem}.md")
+            if clean_dirs
+            else Path(f"{clean_stem}.md")
+        )
+
+        parsed = parse_document(raw_text)
+        cleaned_body = _clean_notion_body(parsed.body)
+        extra_updates: dict[str, Any] = {}
+        fm_title = parsed.frontmatter.get("title")
+        if isinstance(fm_title, str):
+            stripped_title = _strip_notion_suffix(fm_title)
+            if stripped_title != fm_title:
+                extra_updates["title"] = stripped_title
+
+        if parsed.has_frontmatter:
+            cleaned_text = update_frontmatter_lines(raw_text, {}, new_body=cleaned_body)
+        else:
+            cleaned_text = cleaned_body
+
+        items.append(
+            ImportSourceItem(
+                source_key=rel_posix,
+                raw_text=cleaned_text,
+                suggested_rel=suggested_rel,
+                title_fallback=clean_stem,
+                extra_updates=extra_updates,
+                source_hash=orig_hash,
+            )
+        )
+
+    return import_business_items(
+        items=items,
+        target_space_root=target_space_root,
+        memory_home=memory_home,
+        space_id=space_id,
+        target_layer=target_layer,
+        dry_run=dry_run,
+        allow_secrets=allow_secrets,
+        link_people=link_people,
+        update_existing=update_existing,
+        skipped_count=skipped_count,
+        skipped_hidden=skipped_hidden,
+    )
+
+
+def _normalize_iso_date(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    match = _ISO_DATE_RE.fullmatch(stripped)
+    if match is None:
+        return None
+    ymd = match.group(1)
+    try:
+        date.fromisoformat(ymd)
+    except ValueError:
+        return None
+    return ymd
+
+
+def _derive_title_from_content(content: str, max_len: int = 60) -> str:
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        candidate = re.sub(r"^#{1,6}[ \t]+", "", stripped).strip()
+        if not candidate:
+            continue
+        if len(candidate) > max_len:
+            return candidate[: max_len - 3].rstrip() + "..."
+        return candidate
+    return "Untitled Memory"
+
+
+def _parse_json_records(
+    raw_text: str,
+    rel_posix: str,
+    *,
+    is_jsonl: bool,
+) -> list[dict[str, Any]]:
+    if is_jsonl:
+        records: list[dict[str, Any]] = []
+        for line_no, line in enumerate(raw_text.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                obj = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise MemDockError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    f"Invalid JSONL at {rel_posix}:{line_no}: {exc.msg}",
+                ) from exc
+            if not isinstance(obj, dict):
+                raise MemDockError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    f"Expected JSON object at {rel_posix}:{line_no}.",
+                )
+            records.append(obj)
+        return records
+
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Invalid JSON in {rel_posix}: {exc.msg}",
+        ) from exc
+
+    if isinstance(data, list):
+        for idx, item in enumerate(data, start=1):
+            if not isinstance(item, dict):
+                raise MemDockError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    f"Expected JSON object in {rel_posix} at index {idx}.",
+                )
+        return data
+
+    if isinstance(data, dict):
+        for container_key in _JSON_CONTAINER_KEYS:
+            if container_key in data:
+                container = data[container_key]
+                if not isinstance(container, list):
+                    raise MemDockError(
+                        ErrorCode.INVALID_ARGUMENT,
+                        f"Expected list under '{container_key}' in {rel_posix}.",
+                    )
+                for idx, item in enumerate(container, start=1):
+                    if not isinstance(item, dict):
+                        raise MemDockError(
+                            ErrorCode.INVALID_ARGUMENT,
+                            f"Expected JSON object under '{container_key}' in {rel_posix} at index {idx}.",
+                        )
+                return container
+        return [data]
+
+    raise MemDockError(
+        ErrorCode.INVALID_ARGUMENT,
+        f"Unsupported JSON root type in {rel_posix}: expected list or object.",
+    )
+
+
+def _extract_json_tags(raw_tags: Any) -> list[str]:
+    if isinstance(raw_tags, str):
+        return [part.strip() for part in raw_tags.split(",") if part.strip()]
+    if isinstance(raw_tags, list):
+        return [
+            item.strip()
+            for item in raw_tags
+            if isinstance(item, str) and item.strip()
+        ]
+    return []
+
+
+def import_json_source(
+    *,
+    source_path: Path,
+    target_space_root: Path,
+    memory_home: Path,
+    space_id: str,
+    target_layer: str = "L1",
+    dry_run: bool = False,
+    allow_secrets: bool = False,
+    link_people: bool = False,
+    update_existing: bool = False,
+) -> dict[str, Any]:
+    """Import memory records from a .json/.jsonl file or a directory of .json/.jsonl files."""
+    _validate_target_and_space(target_layer, space_id)
+    if source_path.is_symlink() or not source_path.exists():
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Source path does not exist or is a symlink.",
+        )
+
+    skipped_count = 0
+    skipped_hidden = 0
+    if source_path.is_file():
+        resolved_source = _validate_source_file(
+            source_path, allowed_suffixes=_JSON_ALLOWED_SUFFIXES
+        )
+        _assert_non_overlapping(resolved_source, target_space_root)
+        source_files = [(Path(source_path.name), source_path.name, resolved_source)]
+    elif source_path.is_dir():
+        resolved_source = _validate_source_dir(source_path)
+        _assert_non_overlapping(resolved_source, target_space_root)
+        source_files, skipped_count, skipped_hidden = _collect_directory_files(
+            resolved_source,
+            allowed_suffixes=_JSON_ALLOWED_SUFFIXES,
+        )
+    else:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Source path must be a .json/.jsonl file or directory.",
+        )
+
+    items: list[ImportSourceItem] = []
+    initial_warnings: list[str] = []
+
+    for rel, rel_posix, src_file in source_files:
+        raw_text = _read_utf8_text(src_file, rel_posix)
+        is_jsonl = src_file.suffix.lower() == ".jsonl"
+        records = _parse_json_records(raw_text, rel_posix, is_jsonl=is_jsonl)
+
+        for idx, record in enumerate(records, start=1):
+            source_key = f"{rel_posix}#item-{idx}"
+            content: str | None = None
+            for key in _JSON_CONTENT_KEYS:
+                val = record.get(key)
+                if isinstance(val, str) and val.strip():
+                    content = val.strip()
+                    break
+            if content is None:
+                skipped_count += 1
+                msg = f"{source_key}: skipped empty JSON record."
+                initial_warnings.append(msg)
+                _log("WARN", msg)
+                continue
+
+            title: str | None = None
+            for key in _JSON_TITLE_KEYS:
+                val = record.get(key)
+                if isinstance(val, str) and val.strip():
+                    title = val.strip()
+                    break
+            if title is None:
+                title = _derive_title_from_content(content)
+
+            tags = _extract_json_tags(record.get("tags"))
+            fact_date = None
+            for date_key in ("business_fact_as_of", "date", "created_at"):
+                fact_date = _normalize_iso_date(record.get(date_key))
+                if fact_date is not None:
+                    break
+
+            updated_date = _normalize_iso_date(
+                record.get("updated_at")
+            ) or _normalize_iso_date(record.get("updated"))
+
+            card_fm: dict[str, Any] = {"title": title}
+            if tags:
+                card_fm["tags"] = tags
+            if fact_date is not None:
+                card_fm["business_fact_as_of"] = fact_date
+            if updated_date is not None:
+                card_fm["updated"] = updated_date
+
+            rendered = render_new_card(card_fm, content + "\n")
+            items.append(
+                ImportSourceItem(
+                    source_key=source_key,
+                    raw_text=rendered,
+                    suggested_rel=rel.with_name(f"{rel.stem}_item_{idx}.md"),
+                    title_fallback=title,
+                )
+            )
+
+    return import_business_items(
+        items=items,
+        target_space_root=target_space_root,
+        memory_home=memory_home,
+        space_id=space_id,
+        target_layer=target_layer,
+        dry_run=dry_run,
+        allow_secrets=allow_secrets,
+        link_people=link_people,
+        update_existing=update_existing,
+        skipped_count=skipped_count,
+        skipped_hidden=skipped_hidden,
+        initial_warnings=initial_warnings,
+    )
+
+
+def _has_meaningful_preamble(preamble_lines: list[str]) -> tuple[bool, str | None]:
+    """Return (has_non_heading_prose, first_heading_text) outside fenced code blocks."""
+    fence_char: str | None = None
+    fence_len = 0
+    first_heading: str | None = None
+    has_prose = False
+
+    for raw_line in preamble_lines:
+        line_no_eol = raw_line.rstrip("\r\n")
+        in_fence = fence_char is not None
+        fence_char, fence_len, is_fence_line = _update_fence_state(
+            line_no_eol, fence_char, fence_len
+        )
+        if is_fence_line:
+            continue
+        if in_fence:
+            if line_no_eol.strip():
+                has_prose = True
+            continue
+        stripped = line_no_eol.strip()
+        if not stripped:
+            continue
+        h_match = _ATX_ANY_HEADING_RE.match(line_no_eol)
+        if h_match is not None:
+            if first_heading is None:
+                first_heading = h_match.group(1).strip()
+            continue
+        has_prose = True
+
+    return has_prose, first_heading
+
+
+def import_memory_file(
+    *,
+    source_path: Path,
+    target_space_root: Path,
+    memory_home: Path,
+    space_id: str,
+    target_layer: str = "L1",
+    split_level: int | None = None,
+    dry_run: bool = False,
+    allow_secrets: bool = False,
+    link_people: bool = False,
+    update_existing: bool = False,
+) -> dict[str, Any]:
+    """Split a single Markdown memory file (e.g. MEMORY.md / CLAUDE.md) by H1/H2 sections into cards."""
+    _validate_target_and_space(target_layer, space_id)
+    if split_level is not None and split_level not in (1, 2):
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Invalid split_level {split_level!r}: expected 1 or 2.",
+        )
+
+    resolved_source = _validate_source_file(
+        source_path, allowed_suffixes=frozenset({".md"})
+    )
+    _assert_non_overlapping(resolved_source, target_space_root)
+
+    raw_text = _read_utf8_text(resolved_source, source_path.name)
+    parsed = parse_document(raw_text)
+    lines = _split_lines_keep_endings(parsed.body)
+
+    if split_level is None:
+        h1_count = 0
+        h2_count = 0
+        fence_char: str | None = None
+        fence_len = 0
+        for raw_line in lines:
+            line_no_eol = raw_line.rstrip("\r\n")
+            in_fence = fence_char is not None
+            fence_char, fence_len, is_fence_line = _update_fence_state(
+                line_no_eol, fence_char, fence_len
+            )
+            if in_fence or is_fence_line:
+                continue
+            if _ATX_H1_RE.match(line_no_eol) is not None:
+                h1_count += 1
+            elif _ATX_H2_RE.match(line_no_eol) is not None:
+                h2_count += 1
+        effective_level = 1 if h1_count >= 2 else (2 if h2_count >= 1 else 1)
+    else:
+        effective_level = split_level
+
+    target_heading_re = _ATX_H1_RE if effective_level == 1 else _ATX_H2_RE
+    preamble_lines: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    current_heading: str | None = None
+    current_lines: list[str] = []
+
+    fence_char = None
+    fence_len = 0
+    for raw_line in lines:
+        line_no_eol = raw_line.rstrip("\r\n")
+        in_fence = fence_char is not None
+        fence_char, fence_len, is_fence_line = _update_fence_state(
+            line_no_eol, fence_char, fence_len
+        )
+        if not in_fence and not is_fence_line:
+            h_match = target_heading_re.match(line_no_eol)
+            if h_match is not None:
+                if current_heading is not None:
+                    sections.append((current_heading, current_lines))
+                current_heading = h_match.group(1).strip()
+                current_lines = []
+                continue
+        if current_heading is None:
+            preamble_lines.append(raw_line)
+        else:
+            current_lines.append(raw_line)
+
+    if current_heading is not None:
+        sections.append((current_heading, current_lines))
+
+    items: list[ImportSourceItem] = []
+    has_prose, first_preamble_heading = _has_meaningful_preamble(preamble_lines)
+    if has_prose:
+        preamble_body = "".join(preamble_lines).lstrip("\r\n")
+        if preamble_body and not preamble_body.endswith("\n"):
+            preamble_body += "\n"
+        preamble_title = first_preamble_heading or source_path.stem
+        items.append(
+            ImportSourceItem(
+                source_key=f"{source_path.name}#sec-0",
+                raw_text=render_new_card({"title": preamble_title}, preamble_body),
+                suggested_rel=Path(f"{source_path.stem}_sec_0.md"),
+                title_fallback=preamble_title,
+            )
+        )
+
+    for idx, (heading_text, sec_lines) in enumerate(sections, start=1):
+        sec_body = "".join(sec_lines).lstrip("\r\n")
+        if sec_body and not sec_body.endswith("\n"):
+            sec_body += "\n"
+        items.append(
+            ImportSourceItem(
+                source_key=f"{source_path.name}#sec-{idx}",
+                raw_text=render_new_card({"title": heading_text}, sec_body),
+                suggested_rel=Path(f"{source_path.stem}_sec_{idx}.md"),
+                title_fallback=heading_text,
+            )
+        )
+
+    return import_business_items(
+        items=items,
+        target_space_root=target_space_root,
+        memory_home=memory_home,
+        space_id=space_id,
+        target_layer=target_layer,
+        dry_run=dry_run,
+        allow_secrets=allow_secrets,
+        link_people=link_people,
+        update_existing=update_existing,
+    )
