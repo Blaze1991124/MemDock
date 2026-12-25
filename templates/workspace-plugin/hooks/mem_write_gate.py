@@ -170,6 +170,19 @@ def _load_workspace_bindings(memory_home: Path) -> dict[str, str] | None:
     return mapping
 
 
+def _is_global_entity_write(write_args: dict[str, Any]) -> bool:
+    """Return True if mem_write targets cross-space global entities (people, digest, profile)."""
+    layer = write_args.get("layer")
+    if isinstance(layer, str) and layer.strip().lower() in {"people", "digest", "profile"}:
+        return True
+    card_id = write_args.get("id")
+    if isinstance(card_id, str):
+        cleaned_id = card_id.strip()
+        if cleaned_id == "user_profile" or cleaned_id.startswith(("p_", "d_")):
+            return True
+    return False
+
+
 def _check_workspace_alignment(
     payload: dict[str, Any],
     *,
@@ -177,17 +190,19 @@ def _check_workspace_alignment(
     memory_home: str | None,
     expected_space: str | None,
     expected_server: str | None,
+    allow_read_only_servers: frozenset[str] = frozenset(),
     mode: str = "normal",
 ) -> str | None:
     """Return a deny reason string if workspace/server alignment fails, else None."""
-    if expected_server and server_name != expected_server:
-        actual_desc = f"'{server_name}'" if server_name is not None else "<missing>"
-        return (
-            f"Memory Hub alignment mismatch: MCP server {actual_desc} "
-            f"does not match expected server '{expected_server}' for this workspace."
-        )
+    if expected_server:
+        if server_name != expected_server and server_name not in allow_read_only_servers:
+            actual_desc = f"'{server_name}'" if server_name is not None else "<missing>"
+            return (
+                f"Memory Hub alignment mismatch: MCP server {actual_desc} "
+                f"does not match expected server '{expected_server}' for this workspace."
+            )
 
-    if mode == "profile_curation":
+    if mode in {"profile_curation", "hub"}:
         return None
 
     if not memory_home or not expected_space:
@@ -247,8 +262,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--expected-space", default=None)
     parser.add_argument("--expected-server", default=None)
     parser.add_argument(
+        "--allow-read-only-server",
+        action="append",
+        default=None,
+    )
+    parser.add_argument(
         "--mode",
-        choices=("normal", "profile_curation"),
+        choices=("normal", "profile_curation", "hub"),
         default="normal",
     )
     parser.add_argument(
@@ -262,6 +282,11 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Evaluate PreToolUse hook payload from stdin and emit strict protojson."""
     args, _ = _build_parser().parse_known_args(argv)
+    allow_ro_servers = frozenset(
+        srv.strip()
+        for srv in (args.allow_read_only_server or [])
+        if isinstance(srv, str) and srv.strip()
+    )
 
     try:
         raw_bytes = sys.stdin.buffer.read()
@@ -320,10 +345,29 @@ def main(argv: list[str] | None = None) -> int:
         memory_home=args.memory_home,
         expected_space=args.expected_space,
         expected_server=args.expected_server,
+        allow_read_only_servers=allow_ro_servers,
         mode=args.mode,
     )
     if deny_reason is not None:
         return _emit({"decision": "deny", "reason": deny_reason})
+
+    # Attached read-only hub server: allow reads, deny all writes.
+    if (
+        server_name is not None
+        and server_name in allow_ro_servers
+        and server_name != args.expected_server
+    ):
+        if inner_tool == "mem_write":
+            return _emit(
+                {
+                    "decision": "deny",
+                    "reason": (
+                        f"Memory Hub attached read-only server '{server_name}' "
+                        "does not permit mem_write."
+                    ),
+                }
+            )
+        return _emit({})
 
     # Read tools pass through once alignment is verified.
     if inner_tool != "mem_write":
@@ -346,6 +390,8 @@ def main(argv: list[str] | None = None) -> int:
 
     action = tool_args.get("action")
     if args.write_policy == "ask_delete_only":
+        if _is_global_entity_write(tool_args):
+            return _emit({"decision": "force_ask", "reason": _build_reason(payload, tool_args)})
         if action in {"create", "update"}:
             return _emit({"decision": "allow"})
         return _emit({"decision": "force_ask", "reason": _build_reason(payload, tool_args)})
