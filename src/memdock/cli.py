@@ -23,9 +23,16 @@ from memdock.adapters import (
     default_server_name,
     resolve_python_executable,
 )
-from memdock.bind import bind_workspace
+from memdock.bind import (
+    attach_hub_to_workspace,
+    bind_hub_workspace,
+    bind_workspace,
+    build_hub_global_snippet,
+)
 from memdock.config import (
+    RESERVED_NEW_SPACE_IDS,
     VALID_CLIENTS,
+    VALID_PEOPLE_ACCESS,
     canonical_key,
     canonical_path,
     load_config,
@@ -128,6 +135,12 @@ def _build_init_parser() -> argparse.ArgumentParser:
         choices=("true", "false"),
         default="false",
         help="Start space in read-only mode (default: false).",
+    )
+    parser.add_argument(
+        "--people-access",
+        choices=tuple(sorted(VALID_PEOPLE_ACCESS)),
+        default=None,
+        help="People store access for this workspace: none (default), read_only, or read_write.",
     )
     parser.add_argument(
         "--lang",
@@ -244,6 +257,7 @@ def _build_top_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Initialize a workspace binding with out-of-the-box defaults.")
     sub.add_parser("bind", help="Deterministically bind a workspace (legacy-compatible defaults).")
+    sub.add_parser("hub", help="Configure personal Hub mode (standalone, --attach, or --global-snippet).")
     sub.add_parser("curate", help="Configure a dedicated profile_curation workspace.")
     sub.add_parser("verify", help="Verify all workspace bindings and client configs are aligned.")
     sub.add_parser("doctor", help="Check config, freeze state, locks, counts, and alignment.")
@@ -289,7 +303,7 @@ def _load_existing_bindings(memory_home: Path) -> list[dict[str, Any]]:
 def _derive_space_id(workspace: Path, existing_bindings: list[dict[str, Any]]) -> str:
     ws_canon = canonical_path(workspace)
     ws_key = canonical_key(ws_canon)
-    used_ids: set[str] = set()
+    used_ids: set[str] = set(RESERVED_NEW_SPACE_IDS)
     for binding in existing_bindings:
         b_ws = binding.get("workspace")
         b_sid = binding.get("space_id")
@@ -584,6 +598,16 @@ def _handle_init(rest: list[str]) -> int:
         None,
     )
 
+    req_people_access = (
+        args.people_access
+        if args.people_access is not None
+        else (
+            str(existing_match.get("people_access", "none"))
+            if (existing_match is not None and args.allow_update)
+            else "none"
+        )
+    )
+
     if args.dry_run:
         planned: list[str] = ["<memory_home>/config.toml"]
         for c in clients:
@@ -601,6 +625,7 @@ def _handle_init(rest: list[str]) -> int:
             "preset": args.preset,
             "client": primary_client,
             "clients": clients,
+            "people_access": req_people_access,
             "read_only": read_only,
             "write_policy": args.write_policy,
             "files_written": [],
@@ -644,6 +669,7 @@ def _handle_init(rest: list[str]) -> int:
         and bool(existing_match.get("read_only", True)) == read_only
         and str(existing_match.get("client", "antigravity")) == primary_client
         and existing_clients == clients
+        and str(existing_match.get("people_access", "none")) == req_people_access
     ):
         payload = {
             "status": "already_bound",
@@ -653,6 +679,7 @@ def _handle_init(rest: list[str]) -> int:
             "preset": args.preset,
             "client": primary_client,
             "clients": clients,
+            "people_access": str(existing_match.get("people_access", "none")),
             "server_name": default_server_name(str(existing_match["space_id"]), primary_client),
             "read_only": read_only,
             "write_policy": args.write_policy,
@@ -680,6 +707,7 @@ def _handle_init(rest: list[str]) -> int:
         preset=args.preset,
         client=primary_client,
         clients=clients,
+        people_access=args.people_access,
         git_exclude=False if args.no_git_exclude else None,
         lang=args.lang,
         with_l0_guard=bool(args.with_l0_guard),
@@ -718,6 +746,8 @@ def _handle_init(rest: list[str]) -> int:
             "preset": res["preset"],
             "client": primary_client,
             "clients": clients,
+            "people_access": res["people_access"],
+            "hub_clients": res.get("hub_clients", []),
             "plugin_name": res["plugin_name"],
             "server_name": res["server_name"],
             "read_only": res["read_only"],
@@ -806,6 +836,236 @@ def _handle_import(rest: list[str]) -> int:
     return 0
 
 
+def _build_hub_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="memdock hub",
+        description="Configure MemDock personal Hub mode (standalone workspace, --attach, or --global-snippet).",
+    )
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=None,
+        help="Target workspace directory (required for standalone and --attach; forbidden for --global-snippet).",
+    )
+    parser.add_argument(
+        "--memory-home",
+        type=Path,
+        default=None,
+        help="Memory Hub home directory (defaults via MEMDOCK_HOME / MEMORY_HOME / ~/.memdock).",
+    )
+    parser.add_argument(
+        "--attach",
+        action="store_true",
+        help="Attach a strictly read-only Hub server to an existing bound workspace.",
+    )
+    parser.add_argument(
+        "--global-snippet",
+        action="store_true",
+        help="Emit a copy-paste global Hub MCP snippet and rules without modifying global configs.",
+    )
+    parser.add_argument(
+        "--client",
+        default=None,
+        help=f"Target MCP client adapter ({', '.join(sorted(VALID_CLIENTS))}).",
+    )
+    parser.add_argument(
+        "--allowed-spaces",
+        default=None,
+        help="Comma-separated space IDs or '*' (default: '*').",
+    )
+    parser.add_argument(
+        "--exclude-spaces",
+        default=None,
+        help="Comma-separated space IDs to exclude from Hub access.",
+    )
+    parser.add_argument(
+        "--write-policy",
+        choices=("ask_all", "ask_delete_only", "auto"),
+        default="ask_all",
+        help="Write approval policy for standalone or writable global Hub (default: ask_all).",
+    )
+    parser.add_argument(
+        "--hub-read-only",
+        action="store_true",
+        help="Keep global snippet Hub strictly read-only (default for --global-snippet).",
+    )
+    parser.add_argument(
+        "--allow-hub-write",
+        action="store_true",
+        help="Emit --write-policy instead of --hub-read-only in --global-snippet mode.",
+    )
+    parser.add_argument(
+        "--people-read-only",
+        choices=("true", "false"),
+        default=None,
+        help="Set [people].read_only when bootstrapping config.toml (or updating with --allow-update).",
+    )
+    parser.add_argument(
+        "--digest-read-only",
+        choices=("true", "false"),
+        default=None,
+        help="Set [digest].read_only when bootstrapping config.toml (or updating with --allow-update).",
+    )
+    parser.add_argument(
+        "--allow-update",
+        action="store_true",
+        help="Allow updating [people]/[digest] read_only flags in an existing config.toml.",
+    )
+    parser.add_argument(
+        "--no-git-exclude",
+        action="store_true",
+        help="Skip updating .git/info/exclude.",
+    )
+    parser.add_argument(
+        "--lang",
+        choices=VALID_LANGS,
+        default="en",
+        help="Language for generated Hub rules (default: en).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview planned Hub configuration without writing files or config.toml.",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional file path to write generated snippet (global-snippet or claude-desktop/generic).",
+    )
+    parser.add_argument("--json", action="store_true", help="Emit result as JSON.")
+    return parser
+
+
+def _split_csv_arg(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _handle_hub(rest: list[str]) -> int:
+    parser = _build_hub_parser()
+    args = parser.parse_args(rest)
+
+    if args.attach and args.global_snippet:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "--attach and --global-snippet are mutually exclusive.",
+        )
+
+    mem_home = resolve_memory_home(args.memory_home)
+    allowed_spaces = _split_csv_arg(args.allowed_spaces)
+    exclude_spaces = _split_csv_arg(args.exclude_spaces)
+    people_ro = None if args.people_read_only is None else (args.people_read_only == "true")
+    digest_ro = None if args.digest_read_only is None else (args.digest_read_only == "true")
+
+    if args.global_snippet:
+        if args.workspace is not None:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                "--workspace cannot be used with --global-snippet.",
+            )
+        if args.hub_read_only and args.allow_hub_write:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                "--hub-read-only and --allow-hub-write are mutually exclusive.",
+            )
+        hub_read_only = not bool(args.allow_hub_write)
+        res = build_hub_global_snippet(
+            mem_home,
+            client=args.client or "generic",
+            allowed_spaces=allowed_spaces,
+            exclude_spaces=exclude_spaces,
+            hub_read_only=hub_read_only,
+            write_policy=args.write_policy,
+            people_read_only=people_ro,
+            digest_read_only=digest_ro,
+            lang=args.lang,
+            dry_run=bool(args.dry_run),
+            output_path=args.output,
+        )
+        if args.json:
+            _emit_json(res)
+        else:
+            lines = [
+                f"HUB_GLOBAL_SNIPPET: client={res['client']} hub_read_only={res['hub_read_only']}",
+                res["snippet"].rstrip("\n"),
+                "",
+                "--- GLOBAL RULES ---",
+                res["rules"].rstrip("\n"),
+                "",
+            ]
+            for note in res.get("security_notes", []):
+                lines.append(f"SECURITY: {note}")
+            _emit_text("\n".join(lines) + "\n")
+        return 0
+
+    if args.attach:
+        if args.workspace is None:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                "--workspace is required for `memdock hub --attach`.",
+            )
+        if args.allow_hub_write:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                "Attached workspace Hub is always read-only; --allow-hub-write is not allowed with --attach.",
+            )
+        res = attach_hub_to_workspace(
+            mem_home,
+            args.workspace,
+            client=args.client,
+            allowed_spaces=allowed_spaces,
+            exclude_spaces=exclude_spaces,
+            git_exclude=False if args.no_git_exclude else None,
+            lang=args.lang,
+            dry_run=bool(args.dry_run),
+        )
+        if args.json:
+            _emit_json(res)
+        else:
+            _emit_text(
+                f"HUB_ATTACHED: space={res['space_id']} clients={','.join(res['hub_clients'])} "
+                f"hub_read_only=True\n"
+            )
+        return 0
+
+    # Standalone Hub workspace (default)
+    if args.workspace is None:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "--workspace is required for standalone `memdock hub` (or use --global-snippet).",
+        )
+    res = bind_hub_workspace(
+        mem_home,
+        args.workspace,
+        allowed_spaces=allowed_spaces,
+        exclude_spaces=exclude_spaces,
+        client=args.client or "antigravity",
+        write_policy=args.write_policy,
+        people_read_only=people_ro,
+        digest_read_only=digest_ro,
+        allow_update=bool(args.allow_update),
+        git_exclude=False if args.no_git_exclude else None,
+        lang=args.lang,
+        dry_run=bool(args.dry_run),
+        output_path=args.output,
+    )
+    if args.json:
+        _emit_json(res)
+    else:
+        lines = [
+            f"HUB_STANDALONE: server={res['server_name']} client={res['client']} "
+            f"write_policy={res['write_policy']} bootstrapped={res['config_bootstrapped']}",
+        ]
+        for note in res.get("notes", []):
+            lines.append(f"NOTE: {note}")
+        if res.get("snippet"):
+            lines.append(str(res["snippet"]).rstrip("\n"))
+        _emit_text("\n".join(lines) + "\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Unified CLI entry point for `memdock`."""
     raw_argv = list(sys.argv[1:] if argv is None else argv)
@@ -828,6 +1088,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if subcmd == "init":
             return _handle_init(rest)
+        if subcmd == "hub":
+            return _handle_hub(rest)
         if subcmd == "import":
             return _handle_import(rest)
     except MemDockError as exc:

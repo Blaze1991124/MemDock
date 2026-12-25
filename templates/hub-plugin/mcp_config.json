@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "hub": {
+      "command": "<MEMDOCK_REPO_PATH>\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "memdock.server",
+        "--memory-home",
+        "<MEMORY_HOME>",
+        "--mode",
+        "hub",
+        "--allowed-spaces",
+        "*",
+        "--write-policy",
+        "ask_all"
+      ],
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}
