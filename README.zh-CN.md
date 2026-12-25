@@ -80,7 +80,7 @@ memdock doctor --json
 
 - **严格只暴露 3 个 MCP 工具**（`mem_index`、`mem_read`、`mem_write`），附带标准 MCP `ToolAnnotations` 与握手 `instructions`。
 - **单运行期依赖**：仅 `mcp>=2.4.0,<3`（其余全部基于 Python 标准库）。
-- **运维命令严格离线**：`doctor`、`verify`、`trash`、`backups`、`unlock`、`unfreeze` 仅限人工 CLI 调用，绝不暴露为 MCP 工具。
+- **运维命令严格离线**：`overview`、`dream-audit`、`doctor`、`verify`、`trash`、`backups`、`unlock`、`unfreeze` 仅限人工 CLI 调用，绝不暴露为 MCP 工具。
 
 ---
 
@@ -111,7 +111,7 @@ memdock doctor --json
 | **适用场景** | 团队协作 Git 仓库与共享工作区 | 个人私有项目与独立仓库 |
 | **卡片存放位置** | `~/.memdock/spaces/<space_id>/` | `<workspace>/.memdock/`（或自定义 `--memory-subdir`） |
 | **对 Git 的影响** | 零污染：客户端配置自动写入 `.git/info/exclude` | 卡片随项目同步；客户端配置自动写入 `.git/info/exclude` |
-| **运行期状态** | `private/{locks,backups,trash}` 与 `user/profile.md` 位于 `~/.memdock/` | **仍然外置**在 `~/.memdock/` —— 绝不污染仓库 Git 历史 |
+| **运行期状态** | `private/{locks,backups,trash}`、`people/` 与 `user/{profile.md,digest/,catalog.md}` 位于 `~/.memdock/` | **仍然外置**在 `~/.memdock/` —— 绝不污染仓库 Git 历史 |
 | **隐私护栏** | 默认 `visibility: private` + `<private>...</private>` 警示与脱敏 | 同样强制执行 |
 
 ---
@@ -217,12 +217,30 @@ memdock import --from obsidian \
 
 ---
 
+## 个人总控模式、人脉库与全局摘要
+
+在不破坏普通项目工作区 1:1 严格隔离的前提下，MemDock 支持跨空间个人记忆检索（`mode="hub"`）、外置人脉关系库（`people/`）与全局摘要层（`user/digest/`）：
+
+- **个人总控模式（`memdock hub`）**：
+  - **独立 Hub 工作区**：`memdock hub --workspace /path/to/personal-hub --client antigravity --allowed-spaces "*" --lang zh` 创建跨空间总控目录（`config.toml` 缺失时自动引导创建），使用复合 ID（`<space_id>/<card_id>`）、`space:<id>` 过滤、空 `mem_index` 返回 `profile_entry` + `digest_entry`，并内置四步“做梦”工作流（业务空间保持严格只读）。
+  - **项目内只读双挂**：`memdock hub --attach --workspace /path/to/project` 为既有已绑定项目追加严格只读的 Hub 实例（`--hub-read-only`）。
+  - **全局纯聊天片段**：`memdock hub --global-snippet --client claude-desktop --lang zh` 输出可粘贴的全局配置片段而不修改宿主全局文件（默认 `--hub-read-only`，显式传 `--allow-hub-write` 才放开写）。高保密团队仓建议优先使用独立 Hub 工作区或通过 `--exclude-spaces` 排除敏感空间。
+- **外置人脉库（`people/p_*.md`）**：
+  - 保存人物卡（`name`、`aliases`、`disambiguation`、`org`、`role`、`status`、`identity_verified_as_of`），支持别名加权检索与隔离感知的 `related_cards` 动态反链（`normal` 模式绝不泄露未授权空间）。
+  - 通过 `memdock init --people-access read_only|read_write` 按工作区按需授权（默认 `none`）。
+- **全局摘要（`user/digest/d_*.md`）与离线雷达**：
+  - 在 `user/digest/` 维护 `active` 与 `periodic` 摘要卡，配合离线 `memdock overview --write-catalog` 与 `memdock dream-audit` 完成全局盘点。
+
+---
+
 ## 健康巡检与离线恢复
 
 ```bash
 memdock --version         # 查看 CLI 版本
-memdock doctor            # 检查配置、只读开关、锁、FROZEN 标志与客户端对齐
-memdock verify            # 校验全部已绑定工作区与客户端配置
+memdock doctor            # 检查配置、只读开关、锁、FROZEN 标志、people/digest 健康度与客户端对齐
+memdock verify            # 校验全部已绑定工作区与客户端配置（含附加 Hub）
+memdock overview --write-catalog   # 汇总空间、人脉与摘要，并原子写入只读 user/catalog.md
+memdock dream-audit --since 2026-12-01  # 严格只读离线审计（近期变更、陈旧 L0、失效引用）
 ```
 
 <details>
@@ -230,10 +248,11 @@ memdock verify            # 校验全部已绑定工作区与客户端配置
 
 ```bash
 memdock trash list        # 查看 private/trash/ 中的软删卡片
-memdock trash restore --file <TRASH_FILENAME>.md
+memdock trash restore --file <TRASH_FILENAME>.md   # 自动识别 .meta.json 中的 entity_kind（space/people/digest）恢复
 
 memdock backups list      # 查看 private/backups/ 中的写前快照
-memdock backups restore --file <BACKUP_FILENAME>.md --space-id <SPACE_ID> --rel-path L1/note.md --force
+memdock backups restore --file <BACKUP_FILENAME>.md --target-kind space --space-id <SPACE_ID> --rel-path L1/note.md --force
+memdock backups restore --file <PEOPLE_BACKUP>.md --target-kind people --rel-path <PERSON_ID>.md --force
 
 memdock unlock            # 清理死进程遗留锁文件
 memdock unfreeze          # 人工排查后解除 FROZEN 状态

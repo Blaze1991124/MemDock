@@ -1,11 +1,11 @@
-# MemDock 操作手册（V1.6 开源通用版）
+# MemDock 操作手册（V1.7 M1 开源通用版）
 
-本手册说明 `MemDock` V1.6（包版本 `0.3.2`）的统一 CLI（`memdock`）、双存储模式（`external` / `in_repo`）、写入前密钥扫描护栏（`SECRET_DETECTED`）、私密判断与段落级隐私块防外泄护栏（`visibility` / `<private>`）、章节行号溯源与 `ToolAnnotations`、内置空间预设包（Space Presets）、多客户端接入适配器（`antigravity`、`codex`、`claude-desktop`、`claude-code`、`cursor`、`generic`）、Markdown / Obsidian 笔记导入，以及离线运维恢复命令（`doctor` / `trash` / `backups` / `unlock` / `unfreeze`）。
+本手册说明 `MemDock` V1.7 M1（当前包版本 `0.3.2`）的统一 CLI（`memdock`）、双存储模式（`external` / `in_repo`）、个人总控模式（`mode="hub"`）、外置人脉关系库（`people/`）、全局摘要层与“做梦”流程（`user/digest/`）、写入前密钥扫描护栏（`SECRET_DETECTED`）、私密判断与段落级隐私块防外泄护栏（`visibility` / `<private>`）、章节行号溯源与 `ToolAnnotations`、内置空间预设包（Space Presets）、多客户端接入适配器（`antigravity`、`codex`、`claude-desktop`、`claude-code`、`cursor`、`generic`）、Markdown / Obsidian 笔记导入，以及离线运维恢复命令（`overview` / `dream-audit` / `doctor` / `trash` / `backups` / `unlock` / `unfreeze`）。
 
 > **核心安全边界**：
-> 1. 所有运行期状态（`private/locks/`、`private/backups/`、`private/trash/`）与跨项目顶层画像（`user/profile.md`）始终存放在外部 `<MEMORY_HOME>`（默认 `~/.memdock`），绝不写入项目 Git 仓。
-> 2. 离线运维命令（`doctor` / `trash` / `backups` / `unlock` / `unfreeze`）绝不作为 MCP 工具暴露给 Agent。
-> 3. 默认卡片可见性为 `visibility: private`，未经用户明确批准，严禁将个人私有记忆与独有判断写入团队共享文档、代码注释、Git Commit 或对外交付物。
+> 1. 所有运行期状态（`private/locks/`、`private/backups/`、`private/trash/`）、外置人脉库（`people/`）与跨项目顶层用户区（`user/profile.md`、`user/digest/`、`user/catalog.md`）始终存放在外部 `<MEMORY_HOME>`（默认 `~/.memdock`），绝不写入项目 Git 仓。
+> 2. 离线运维命令（`overview` / `dream-audit` / `doctor` / `trash` / `backups` / `unlock` / `unfreeze`）绝不作为 MCP 工具暴露给 Agent。
+> 3. 默认卡片可见性为 `visibility: private`，`normal` 模式下 `people/` 动态反链严格限定在当前授权空间内（零跨空间泄露）；未经用户明确批准，严禁将个人私有记忆与独有判断写入团队共享文档、代码注释、Git Commit 或对外交付物。
 
 ---
 
@@ -37,13 +37,16 @@ uv run memdock bench --card-count 154 --repeats 40 --json
 | 子命令 | 用途 |
 | --- | --- |
 | `memdock --version` / `-V` | 输出当前 `memdock` 版本号（读取包元数据 `memdock.__version__`） |
-| `memdock init` | 60 秒零配置初始化工作区绑定（自动解析 Git 根目录、`space_id` 与工作区客户端标记；未检测到客户端时返回退出码 `3` 与 `needs_client`；默认 `--storage external --preset general --read-only false --write-policy ask_delete_only --lang en`；支持 `--dry-run`、`--link-rules`、`--allow-ephemeral`、`--lang zh`） |
-| `memdock bind` | 兼容 V1.3 保守默认的工作区绑定（默认 `--client antigravity --read-only true --lang en`，支持 `--lang zh`） |
+| `memdock init` | 60 秒零配置初始化工作区绑定（自动解析 Git 根目录、`space_id` 与工作区客户端标记；未检测到客户端时返回退出码 `3` 与 `needs_client`；默认 `--storage external --preset general --read-only false --write-policy ask_delete_only --people-access none --lang en`；支持 `--dry-run`、`--link-rules`、`--allow-ephemeral`、`--lang zh`） |
+| `memdock bind` | 兼容 V1.3 保守默认的工作区绑定（默认 `--client antigravity --read-only true --people-access none --lang en`，支持 `--lang zh`） |
+| `memdock hub` | 配置个人总控模式 `mode="hub"`（支持独立总控工作区 `--workspace`、既有项目只读双挂 `--attach`，以及无项目纯聊天全局配置片段 `--global-snippet`） |
 | `memdock curate` | 生成专用 `profile_curation` 画像整理工作区配置（不改 `config.toml`；默认 `--lang en`，支持 `--lang zh`） |
-| `memdock verify` | 校验所有已绑定工作区的配置与客户端对齐状态 |
-| `memdock doctor` | 离线健康诊断（`config.toml`、读写闸、`FROZEN`、锁文件、回收站/备份计数与客户端对齐） |
-| `memdock trash list\|restore` | 查看与恢复 `private/trash/` 中软删除的卡片 |
-| `memdock backups list\|restore` | 查看与恢复 `private/backups/` 中的写前快照 |
+| `memdock verify` | 校验所有已绑定工作区的配置与客户端对齐状态（含附加 Hub 配置一致性） |
+| `memdock doctor` | 离线健康诊断（`config.toml`、读写闸、`FROZEN`、锁文件、`people/` 与 `user/digest/` 计数与重复 ID、回收站/备份计数及客户端对齐） |
+| `memdock overview` | 离线汇总各空间、人脉库与全局摘要状态（可选 `--spaces`、`--write-catalog` 写入只读派生总目录 `<MEMORY_HOME>/user/catalog.md`） |
+| `memdock dream-audit` | 严格只读的离线“做梦雷达”审计（扫描近期变更、逾期复核、陈旧活跃 L0、待核验人脉、失效引用与重名卡片） |
+| `memdock trash list\|restore` | 查看与恢复 `private/trash/` 中软删除的卡片（`restore` 自动读取 `.meta.json` `entity_kind` 分流恢复至空间、`people/` 或 `user/digest/`） |
+| `memdock backups list\|restore` | 查看与恢复 `private/backups/` 中的写前快照（`restore` 支持 `--target-kind {space,people,digest}`，仅 `space` 需要 `--space-id`） |
 | `memdock unlock` / `memdock unfreeze` | 清理死亡 PID 残留锁 / 人工核验后解除 `FROZEN` 冻结哨兵 |
 | `memdock import` | 从 `markdown`、`obsidian` 或 `legacy` 目录导入卡片（源目录严格只读；默认跳过疑似凭据文件，支持 `--allow-secrets` 逃生阀） |
 | `memdock serve` | 启动 MCP stdio 服务（自动兼容 `PYTHONUTF8=1`） |
@@ -53,12 +56,21 @@ uv run memdock bench --card-count 154 --repeats 40 --json
 
 ## 2. 双存储模式与配置契约
 
-`config.toml` 完全向后兼容 V1.3（缺失 `storage_mode` 默认 `"external"`，缺失 `preset` 默认 `"general"`，缺失 `client` 默认 `"antigravity"`）：
+`config.toml` 完全向后兼容 V1.3–V1.6（缺失 `storage_mode` 默认 `"external"`，缺失 `preset` 默认 `"general"`，缺失 `client` 默认 `"antigravity"`，缺失 `[people]` / `[digest]` / `people_access` 取保守只读或 `"none"` 默认值）：
 
 ```toml
 read_only = false
 
 [profile]
+read_only = true
+
+# V1.7 可选：外置人脉关系库开关与扩展字段白名单（缺省 read_only = true, allowed_extra_fields = []）
+[people]
+read_only = true
+# allowed_extra_fields = ["relation_tier", "our_owner"]
+
+# V1.7 可选：外置全局摘要库开关（缺省 read_only = true）
+[digest]
 read_only = true
 
 # 模式 1：external（默认）— 团队协作 Git 仓，零污染
@@ -69,6 +81,10 @@ read_only = false
 storage_mode = "external"
 preset = "work-projects"
 client = "antigravity"
+people_access = "none" # "none" | "read_only" | "read_write"
+# hub_clients = ["antigravity"]       # 仅执行 `memdock hub --attach` 后自动持久化
+# hub_allowed_spaces = ["*"]
+# hub_exclude_spaces = []
 allowed_extra_fields = ["project", "scope_type", "scope_id", "project_id", "owner", "review_due", "fact_status", "evidence_status", "authority", "closed_at", "closure_evidence", "support_trigger", "superseded_by"]
 
 # 模式 2：in_repo（可选）— 个人私有项目，卡片随项目同步
@@ -85,8 +101,8 @@ client = "codex"
 ### 2.1 双模式目录布局与安全不变量
 
 - **`external`（默认）**：卡片位于 `<MEMORY_HOME>/spaces/<space_id>/{L0,L1,L2}/`。在 Git 仓库中自动以幂等区块 `# >>> memdock managed >>>` 在 `<gitdir>/info/exclude` 中**增量合并**忽略条目（兼容标准 `.git/`、Git worktree 的 `.git` 指针文件以及多客户端绑定），**绝不修改**团队共享 `.gitignore`。
-- **`in_repo`（可选）**：卡片位于 `<workspace>/<memory_subdir>/`（默认 `.memdock`），随个人私有项目一起同步；强校验禁止指向工作区根目录自身（`.`）、禁止路径逃逸（`..` 或符号链接逃逸）、禁止位于 `.git/` 内、禁止与其它空间的 `space_root` 重叠或互为父子目录、禁止与 `memory_home/private` 或 `memory_home/user` 重叠。`.git/info/exclude` 仅忽略本机客户端配置文件，**绝不**忽略 `memory_subdir`。
-- **共享空间与多客户端规则**：多个工作区绑定同一 `external` `space_id` 时，要求 `storage_mode`、`space_root`、`preset`、`read_only`、`allowed_extra_fields`、`guard_command` 全部一致；`client` / `clients` 允许不同（例如同一空间分别用 `antigravity` 与 `codex` 接入）。同一工作区绑定多个客户端时，`config.toml` 会额外持久化可选 `clients = [...]` 列表（单客户端仍兼容仅写 `client`），`memdock verify` 与 `memdock doctor` 会校验全部已绑定客户端。`in_repo` 空间禁止被不同工作区共享。
+- **`in_repo`（可选）**：卡片位于 `<workspace>/<memory_subdir>/`（默认 `.memdock`），随个人私有项目一起同步；强校验禁止指向工作区根目录自身（`.`）、禁止路径逃逸（`..` 或符号链接逃逸）、禁止位于 `.git/` 内、禁止与其它空间的 `space_root` 重叠或互为父子目录、禁止与 `memory_home/private`、`memory_home/user` 或 `memory_home/people` 重叠。`.git/info/exclude` 仅忽略本机客户端配置文件，**绝不**忽略 `memory_subdir`。
+- **共享空间、保留空间名与多客户端规则**：多个工作区绑定同一 `external` `space_id` 时，要求 `storage_mode`、`space_root`、`preset`、`read_only`、`allowed_extra_fields`、`guard_command` 全部一致；`client` / `clients`、`people_access`、`hub_clients`、`hub_allowed_spaces`、`hub_exclude_spaces` 允许按工作区独立配置。同一工作区绑定多个客户端时，`config.toml` 会额外持久化可选 `clients = [...]` 列表（单客户端仍兼容仅写 `client`），`memdock verify` 与 `memdock doctor` 会校验全部已绑定客户端。`in_repo` 空间禁止被不同工作区共享。新建绑定禁止使用保留名 `private`、`people`、`digest`、`profile` 作为 `space_id`。
 
 ### 2.2 双闸只读保护与外部守卫契约
 
@@ -201,40 +217,131 @@ uv run memdock import --from obsidian \
 | `project:<值>` | frontmatter 中的 `project` 或 `scope_id` | `project:Alpha` |
 | `scope:<值>` | frontmatter 中的 `scope_id` 或 `scope_type` | `scope:team_core` |
 | `tag:<值>` | frontmatter 中的 `tags` 列表 | `tag:预算` |
+| `space:<值>` | 仅 `mode="hub"` 业务检索：限定一个或多个授权 `space_id`（取并集；不可与 `people`/`digest`/`profile` 混用） | `space:work` |
+| `org:<值>` / `role:<值>` / `status:<值>` | 仅 `layer="people"`：按人脉组织、角色或核验状态过滤（`status:inactive` 可显式检索非活跃联系人） | `org:Acme`、`status:verified` |
+| `kind:<值>` | 仅 `layer="digest"`：按摘要类型过滤（`active` 或 `periodic`） | `kind:periodic` |
 
 ---
 
-## 7. 离线运维与应急恢复
+## 7. 个人总控模式（`mode="hub"`）与全局摘要 / 做梦工作流
 
-所有命令支持 `--memory-home <dir>`（缺省按优先级解析）与 `--json`：
+`mode="hub"` 在不破坏普通项目 1:1 严格隔离的前提下，提供跨授权空间的个人全局视图（业务空间本身在 `hub` 模式下严格只读，仅可写 `people` 与 `digest`）。所有模式继续共用严格 3 MCP 工具（`mem_index`、`mem_read`、`mem_write`）。
+
+### 7.1 三种 Hub 接入方式（`memdock hub`）
 
 ```bash
-# 1) 全量健康诊断（0 = healthy，2 = unhealthy）
+# 1) 独立总控工作区（默认模式；若 config.toml 尚不存在会自动引导创建最小合法配置）
+#    --write-policy 默认 ask_all；拒绝直接复用已绑定在 [[bindings]] 中的业务工作区
+memdock hub \
+  --workspace /path/to/personal-hub \
+  --client antigravity \
+  --allowed-spaces "*" \
+  --people-read-only false \
+  --digest-read-only false \
+  --lang zh
+
+# 2) 项目内按需附加只读 Hub（--attach）
+#    固定以 --hub-read-only 启动，people/digest 与全部业务空间均严格只读；
+#    自动持久化 hub_clients / hub_allowed_spaces / hub_exclude_spaces 到 config.toml（支持 claude-code/cursor/codex/antigravity）
+memdock hub --attach \
+  --workspace /path/to/existing-project \
+  --client claude-code \
+  --allowed-spaces "*" \
+  --exclude-spaces private-notes
+
+# 3) 非项目纯聊天用户级全局片段（--global-snippet）
+#    绝不修改用户全局客户端配置；默认开启 --hub-read-only，显式传 --allow-hub-write 才输出 --write-policy
+memdock hub --global-snippet --client claude-desktop --lang zh
+```
+
+> **全局片段安全边界提示**：用户级全局 `memdock-hub` 在打开敏感或保密团队代码仓时仍对宿主可见，规则约束属于软防线。对高保密团队仓，建议优先采用**独立 Hub 工作区**（不配置全局 Hub），或在全局片段中使用 `--exclude-spaces` 排除高敏个人空间并保持宿主工具调用确认开启。
+
+### 7.2 Hub 模式 MCP 行为与复合 ID 契约
+
+- **复合逻辑 ID**：`hub` 模式下所有业务空间卡片均返回 `<space_id>/<card_id>`（例如 `work/m_1a2b3c4d`），全局实体保持无前缀（`user_profile`、`p_<hex>`、`d_<hex>`）。调用 `mem_read` 时必须原样传递 `<space_id>/<card_id>`，严禁剥离前缀；未授权或非法空间统一返回 `NOT_FOUND`。
+- **空查询开局视图**：`mem_index()` 无参数且 `offset == 0` 时，返回各授权空间的活跃 `L0` 卡片列表（仍遵守 8 键 `IndexEntry` 契约），并在响应顶层附带 `profile_entry`（`user_profile`）、`digest_entry`（最新活跃全局摘要卡）、`mode: "hub"`、`allowed_spaces`、`people_read_only`、`digest_read_only`。
+- **跨空间损坏卡片容错**：`hub` 模式扫描多空间时，若个别卡片损坏或存在单空间重复 ID，会跳过该坏卡并向 `stderr` 输出 `[WARN]`，不影响其余空间检索。
+
+### 7.3 全局摘要层（`user/digest/`）与“做梦”四步法
+
+- **存储与 Schema**：强制存放在 `<MEMORY_HOME>/user/digest/d_<8hex>.md`，受 `FileLock`、`secret_scan.py`、`base_version` 乐观锁、`private/backups/` 与 `private/trash/` 完整保护。
+  - 系统受管：`id`（`d_<8hex>`）、`updated`（`YYYY-MM-DD`）。
+  - 可写字段：`title`（create 必填）、`digest_kind`（`"active"` | `"periodic"`，默认 `"active"`）、`period`、`covered_spaces`、`business_fact_as_of`、`visibility`（默认 `"private"`）、`tags`、`body` / `replace`。
+  - 建议对持续演进的全盘态势原地更新同一张 `digest_kind: "active"` 摘要卡，阶段性周/月复盘使用 `digest_kind: "periodic"` 归档。
+- **标准“做梦”四步法**（内置于 `memdock hub` 生成的规则模板）：
+  1. 先离线执行 `memdock dream-audit --since <YYYY-MM-DD> --json` 定位增量变更与异常；
+  2. 在 `hub` 会话中通过 `mem_read("<space_id>/<card_id>")` 精读相关正文（长卡先 `outline` 再 `section`）；
+  3. 输出带编号的**待确认做梦简报**（拟更新的全局摘要、人脉条目与建议归档的旧卡清单），严禁静默落盘；
+  4. 用户批准后，通过 `mem_write` 更新 `user/digest/` 与 `people/`。
+
+---
+
+## 8. 外置人脉关系库（`<MEMORY_HOME>/people/`）
+
+### 8.1 物理存储、Schema 与人/事解耦
+
+- 物理路径强制外置在 `<MEMORY_HOME>/people/p_<8hex>.md`（`private/locks/people.lock` 串行保护），绝不进入任何 `in_repo` 项目仓。
+- **Schema 字段**：
+  - 系统受管：`id`（不可变 `^p_[a-f0-9]+$`）、`updated`。
+  - 核心可写：`name`（create 必填；人物卡统一使用 `name`，误传 `title` 将被明确拒绝提示）、`aliases`（昵称/常用称呼/近音误拼列表）、`disambiguation`（同名消歧线索）、`org`、`role`、`relationship`、`status`（`unverified` [默认] | `verified` | `inactive`）、`identity_verified_as_of`、`last_contact_at`、`visibility`（默认 `private`）、`tags`、`body` / `replace`。
+  - 可选扩展：通过 `[people].allowed_extra_fields` 配置白名单（如 `relation_tier`、`our_owner`）。
+- **人/事职责边界**：人物卡只维护身份消歧、协作背景与带来源历史互动；具体项目待办与条款归属项目 `L0`/`L1`，严禁双写。
+
+### 8.2 隔离感知动态反链与 `people_access` 四闸门
+
+- **动态反链（`mem_read("p_xxxx")`）**：实时扫描当前会话 `SessionCapabilities.allowed_spaces` 内通过 `frontmatter.people` 或正文 `[[p_xxxx]]` 引用该人物的卡片，返回 `related_cards`（默认上限 20 条，活跃卡与最近更新优先）、`related_cards_total` 与 `related_people`。在 `normal` 模式下仅统计并展示当前绑定空间的命中，**零跨空间标题、ID 或计数泄露**；在 `hub` 模式下返回的 `related_cards` 带 `space_id` 与 `<space_id>/<card_id>`。
+- **事卡引用人物（增量校验防卡死）**：业务卡支持 `people: ["p_xxxx"]` 与正文 `[[p_xxxx]]`；当工作区开启 `people_access`（`read_only` / `read_write`）时，`mem_read` 业务卡会附带 `referenced_people`。编辑业务卡且修改 `people` 列表时，仅对本次**新加入**的 `p_xxxx` 校验其存在性，允许保留或移除已被删除的旧 ID。
+- **权限矩阵与四闸保护**：
+  - `memdock init --people-access {none,read_only,read_write}` 与 `memdock bind --people-access ...` 可按工作区配置人脉访问权限（默认 `none`）。
+  - `normal` 会话下当 `people_access == "none"` 时：`mem_read("p_xxxx")` 回退查询当前绑定空间普通卡片（不存在返 `NOT_FOUND`，零探测泄露）；`mem_index(layer="people")` 返回 `INVALID_ARGUMENT`、`mem_write(layer="people")` 返回 `INVALID_ARGUMENT`。
+  - `normal` 会话下写入 `people/` 须同时满足**四闸** + 宿主审批：`not config.read_only` AND `not binding.read_only` AND `not config.people.read_only` AND `binding.people_access == "read_write"`。在 Antigravity `mem_write_gate.py` 中，跨空间全局实体（`layer` 为 `people`/`digest`/`profile`，或 `id` 为 `p_*`/`d_*`/`user_profile`）在 `ask_delete_only` 与 `ask_all` 下始终触发 `force_ask` 审批。
+
+---
+
+## 9. 离线运维与应急恢复
+
+所有命令支持 `--memory-home <dir>`（缺省按优先级解析）与 `--json`（绝不暴露为 MCP 工具）：
+
+```bash
+# 1) 全量健康诊断（0 = healthy，2 = unhealthy；含 people/digest 计数与重复 ID 检查）
 uv run memdock doctor --json
 
-# 2) 全量工作区与客户端配置对齐巡检
+# 2) 全量工作区与客户端配置对齐巡检（含 attached hub 校验）
 uv run memdock verify --json
 
-# 3) 查看与恢复回收站（自动按 config.toml 还原到 external 或 in_repo 原始路径）
+# 3) 离线全盘总览（可选 --spaces a,b；加 --write-catalog 原子生成只读 user/catalog.md）
+uv run memdock overview --write-catalog --json
+
+# 4) 离线只读做梦审计（默认 --since 为 14 天前，--stale-days 默认 30）
+uv run memdock dream-audit --since 2026-12-01 --stale-days 30 --json
+
+# 5) 查看与恢复回收站（自动读取 .meta.json 的 entity_kind 还原到 space / people / digest）
 uv run memdock trash list --json
 uv run memdock trash restore --file "<TRASH_MD_NAME>" --json
 
-# 4) 查看与恢复写前备份（list 同时列出卡片 *.md 与 config/ 下 *.md、*.toml；restore 仅支持单段卡片 *.md 且覆盖须加 --force）
+# 6) 查看与恢复写前备份（--target-kind 支持 space/people/digest；people/digest 不传 --space-id）
 uv run memdock backups list --json
 uv run memdock backups restore \
   --file "<BACKUP_MD_NAME>" \
+  --target-kind space \
   --space-id "<SPACE_ID>" \
   --rel-path "L1/<CARD_ID>.md" \
   --force \
   --json
+uv run memdock backups restore \
+  --file "<PEOPLE_BACKUP_MD_NAME>" \
+  --target-kind people \
+  --rel-path "<PERSON_ID>.md" \
+  --force \
+  --json
 
-# 5) 清理死亡 PID 残留锁 / 人工核验磁盘一致性后解除 FROZEN 哨兵
+# 7) 清理死亡 PID 残留锁 / 人工核验磁盘一致性后解除 FROZEN 哨兵
 uv run memdock unlock --json
 uv run memdock unfreeze --json
 ```
 
 ### 应急止写与回退
 
-1. **一键止写**：将 `<MEMORY_HOME>/config.toml` 顶层 `read_only` 改回 `true`。
-2. **单条误改/误删恢复**：使用 `memdock trash restore` 或 `memdock backups restore` 离线恢复。
+1. **一键止写**：将 `<MEMORY_HOME>/config.toml` 顶层 `read_only` 改回 `true`（可同步冻结空间、`people/` 与 `user/digest/`）。
+2. **单条误改/误删恢复**：使用 `memdock trash restore`（自动分流 `space`/`people`/`digest`）或 `memdock backups restore --target-kind {space,people,digest}` 离线恢复。
 3. **冻结核查**：若回滚失败触发 `FROZEN`，先执行 `memdock doctor` 检查 `frozen_reason` 与锁状态，核对磁盘文件无误后再执行 `memdock unfreeze`。

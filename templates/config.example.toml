@@ -1,20 +1,31 @@
-# MemDock example configuration (V1.6 contract; backward-compatible with V1.3/V1.5)
+# MemDock example configuration (V1.7 contract; backward-compatible with V1.3–V1.6)
 # Copy this file to <MEMORY_HOME>/config.toml and replace placeholder paths.
 #
 # Double-gate write protection:
 #   Writing is allowed ONLY when BOTH top-level `read_only = false` AND the
-#   target `[profile]` or `[[bindings]]` entry has `read_only = false`
-#   (and the host enables verified per-call write approval).
+#   target `[profile]`, `[people]`, `[digest]`, or `[[bindings]]` entry has
+#   `read_only = false` (and the host enables verified per-call write approval).
+#   Writing to `people/` from a normal workspace also requires `people_access = "read_write"`.
 #
 # Storage modes:
 #   - `external` (default): cards live in <MEMORY_HOME>/spaces/<space_id>/ (zero Git pollution)
 #   - `in_repo`: cards live in <workspace>/<memory_subdir>/ (default ".memdock")
-#   Note: private/{locks,backups,trash} and user/profile.md ALWAYS remain external
-#   under <MEMORY_HOME>, even when storage_mode = "in_repo".
+#   Note: private/{locks,backups,trash}, people/, and user/{profile.md,digest/,catalog.md}
+#   ALWAYS remain external under <MEMORY_HOME>, even when storage_mode = "in_repo".
 
 read_only = true
 
 [profile]
+read_only = true
+
+# Optional external relationship store (<MEMORY_HOME>/people/)
+[people]
+read_only = true
+# Optional custom frontmatter fields permitted on person cards:
+# allowed_extra_fields = ["relation_tier", "our_owner"]
+
+# Optional external global digest store (<MEMORY_HOME>/user/digest/)
+[digest]
 read_only = true
 
 # Example 1: Team Git repo using external storage (default)
@@ -27,6 +38,12 @@ preset = "work-projects"
 client = "claude-code"
 # Optional: bind multiple clients to the same workspace (first entry matches `client`)
 # clients = ["claude-code", "cursor"]
+# Optional workspace access to external people/ store: "none" (default), "read_only", or "read_write"
+# people_access = "none"
+# Optional attached read-only Hub client(s) & space scope (managed by `memdock hub --attach`):
+# hub_clients = ["claude-code"]
+# hub_allowed_spaces = ["*"]
+# hub_exclude_spaces = []
 # Optional space-specific writable frontmatter fields (expanded automatically from preset at init/bind time):
 # allowed_extra_fields = ["project", "scope_type", "scope_id", "project_id", "owner", "review_due", "fact_status", "evidence_status", "authority", "closed_at", "closure_evidence", "support_trigger", "superseded_by"]
 # Optional fail-closed external guard command:

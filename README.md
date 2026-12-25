@@ -81,7 +81,7 @@ memdock doctor --json
 
 - **Exactly 3 MCP tools** (`mem_index`, `mem_read`, `mem_write`) with standard MCP `ToolAnnotations` and handshake `instructions`.
 - **Single runtime dependency**: `mcp>=2.4.0,<3` (everything else is pure Python standard library).
-- **Operational commands stay offline**: `doctor`, `verify`, `trash`, `backups`, `unlock`, and `unfreeze` are human CLI commands, never exposed as MCP tools.
+- **Operational commands stay offline**: `overview`, `dream-audit`, `doctor`, `verify`, `trash`, `backups`, `unlock`, and `unfreeze` are human CLI commands, never exposed as MCP tools.
 
 ---
 
@@ -112,7 +112,7 @@ memdock doctor --json
 | **Best for** | Team Git repos and shared workspaces | Personal private repos and solo projects |
 | **Card location** | `~/.memdock/spaces/<space_id>/` | `<workspace>/.memdock/` (or custom `--memory-subdir`) |
 | **Git impact** | Zero pollution: client config auto-excluded via `.git/info/exclude` | Cards sync with your repo; client config auto-excluded via `.git/info/exclude` |
-| **Runtime state** | `private/{locks,backups,trash}` & `user/profile.md` in `~/.memdock/` | **Still external** in `~/.memdock/` — never pollutes repo Git history |
+| **Runtime state** | `private/{locks,backups,trash}`, `people/`, & `user/{profile.md,digest/,catalog.md}` in `~/.memdock/` | **Still external** in `~/.memdock/` — never pollutes repo Git history |
 | **Privacy guardrail** | `visibility: private` default + `<private>...</private>` notices & redaction | Same boundaries enforced |
 
 ---
@@ -218,12 +218,30 @@ memdock import --from obsidian \
 
 ---
 
+## Personal Hub Mode, People Store & Global Digest
+
+MemDock supports cross-space personal memory (`mode="hub"`), an external relationship store (`people/`), and a global digest layer (`user/digest/`) while preserving strict 1:1 isolation in normal project workspaces:
+
+- **Personal Hub Mode (`memdock hub`)**:
+  - **Standalone Hub workspace**: `memdock hub --workspace /path/to/personal-hub --client antigravity --allowed-spaces "*"` creates a dedicated cross-space workspace (bootstraps a minimal `config.toml` if missing) with composite IDs (`<space_id>/<card_id>`), `space:<id>` filters, `profile_entry` + `digest_entry` on empty `mem_index`, and the 4-step Dream workflow. Business spaces stay strictly read-only in `hub` mode.
+  - **Attached read-only Hub**: `memdock hub --attach --workspace /path/to/project` adds a strictly read-only Hub server (`--hub-read-only`) alongside an existing bound project client.
+  - **Global chat snippet**: `memdock hub --global-snippet --client claude-desktop` prints a copy-paste config snippet for non-project chat without touching global client files (defaults to `--hub-read-only`; opt in with `--allow-hub-write`). For confidential team repos, prefer a standalone Hub workspace or exclude sensitive spaces with `--exclude-spaces`.
+- **External People Store (`people/p_*.md`)**:
+  - Stores people cards (`name`, `aliases`, `disambiguation`, `org`, `role`, `status`, `identity_verified_as_of`) with alias-weighted search and isolation-aware `related_cards` backlinks (never leaks unauthorized spaces in `normal` mode).
+  - Opt in per workspace via `memdock init --people-access read_only|read_write` (default `none`).
+- **Global Digest (`user/digest/d_*.md`) & Dream Audits**:
+  - Maintain `active` and `periodic` summaries in `user/digest/`, assisted by offline `memdock overview --write-catalog` and `memdock dream-audit`.
+
+---
+
 ## Health Checks & Offline Recovery
 
 ```bash
 memdock --version         # Print CLI version
-memdock doctor            # Check config, read-only gates, locks, FROZEN sentinel, and client alignment
-memdock verify            # Verify all bound workspaces and client configs
+memdock doctor            # Check config, read-only gates, locks, FROZEN sentinel, people/digest health, and client alignment
+memdock verify            # Verify all bound workspaces and client configs (including attached hubs)
+memdock overview --write-catalog   # Summarize spaces, people, and digests; write sanitized user/catalog.md
+memdock dream-audit --since 2026-12-01  # Offline read-only audit for recent changes, stale L0s, and broken links
 ```
 
 <details>
@@ -231,10 +249,11 @@ memdock verify            # Verify all bound workspaces and client configs
 
 ```bash
 memdock trash list        # Inspect soft-deleted cards in private/trash/
-memdock trash restore --file <TRASH_FILENAME>.md
+memdock trash restore --file <TRASH_FILENAME>.md   # Auto-dispatches space / people / digest via .meta.json
 
 memdock backups list      # Inspect pre-write snapshots in private/backups/
-memdock backups restore --file <BACKUP_FILENAME>.md --space-id <SPACE_ID> --rel-path L1/note.md --force
+memdock backups restore --file <BACKUP_FILENAME>.md --target-kind space --space-id <SPACE_ID> --rel-path L1/note.md --force
+memdock backups restore --file <PEOPLE_BACKUP>.md --target-kind people --rel-path <PERSON_ID>.md --force
 
 memdock unlock            # Clear stale dead-PID lockfiles
 memdock unfreeze          # Lift FROZEN sentinel after manual inspection
