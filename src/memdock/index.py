@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import sys
 from typing import Any, Protocol, runtime_checkable
 
 from memdock.cards import (
@@ -149,6 +150,36 @@ def _extract_meta_values(card: Card) -> list[str]:
 
 
 _PREFIX_FILTER_KEYS: frozenset[str] = frozenset({"project", "scope", "tag"})
+
+
+def _warn_stderr(message: str) -> None:
+    line = f"[WARN] {message}\n"
+    try:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
+def parse_space_prefix_filters(query: str | None) -> tuple[list[str], str]:
+    """Extract `space:<id>` union filters and return `(space_filters, remaining_query)`."""
+    if query is None:
+        return ([], "")
+    space_filters: list[str] = []
+    seen: set[str] = set()
+    remaining_tokens: list[str] = []
+    for raw_tok in query.split():
+        if ":" in raw_tok:
+            key_raw, val_raw = raw_tok.split(":", 1)
+            if key_raw.casefold() == "space":
+                val = val_raw.strip()
+                if val:
+                    if val not in seen:
+                        seen.add(val)
+                        space_filters.append(val)
+                    continue
+        remaining_tokens.append(raw_tok)
+    return (space_filters, " ".join(remaining_tokens))
 
 
 def _parse_query_filters(
@@ -456,6 +487,149 @@ class ScanIndexBackend:
         cards.sort(key=lambda c: c.rel_path)
         self._cache[bound_space] = next_cache
         return self._assert_unique_ids(cards)
+
+    def scan_space_cards_tolerant(self, bound_space: str) -> list[Card]:
+        """Scan cards in bound_space reusing mtime cache, skipping corrupt/duplicate files with [WARN]."""
+        try:
+            space_root = self._resolve_space_root(bound_space)
+        except MemDockError as exc:
+            _warn_stderr(f"Skipping unreadable space '{bound_space}': {exc.message}")
+            return []
+
+        if not space_root.is_dir():
+            self._cache.pop(bound_space, None)
+            return []
+
+        prev_cache = self._cache.get(bound_space, {})
+        next_cache: dict[str, tuple[int, int, int, Card]] = {}
+        loaded_cards: list[Card] = []
+
+        for dir_name in sorted(MANAGED_DIR_TO_LAYER):
+            subdir = space_root / dir_name
+            if (
+                not subdir.exists()
+                and not subdir.is_symlink()
+                and not _is_path_junction(subdir)
+            ):
+                continue
+            try:
+                resolved_subdir = assert_within_root(subdir, space_root)
+            except MemDockError as exc:
+                _warn_stderr(
+                    f"Skipping unreadable directory '{dir_name}' in space '{bound_space}': {exc.message}"
+                )
+                continue
+            if not resolved_subdir.is_dir():
+                continue
+
+            stack: list[Path] = [resolved_subdir]
+            while stack:
+                current = stack.pop()
+                try:
+                    with os.scandir(current) as it:
+                        entries = sorted(it, key=lambda e: e.name)
+                except OSError as exc:
+                    _warn_stderr(
+                        f"Skipping unreadable directory in space '{bound_space}': {exc}"
+                    )
+                    continue
+                for entry in entries:
+                    name = entry.name
+                    if name.startswith(".") or name.lower() == "private":
+                        continue
+                    is_link = entry.is_symlink() or _is_entry_junction(entry)
+                    if not is_link and entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                        continue
+                    if is_link:
+                        entry_path = Path(entry.path)
+                        if (
+                            not name.lower().endswith(".md")
+                            or name.lower() in _IGNORED_INDEX_FILENAMES
+                        ):
+                            try:
+                                assert_within_root(entry_path, space_root)
+                            except MemDockError as exc:
+                                _warn_stderr(
+                                    f"Skipping unsafe symlink '{name}' in space '{bound_space}': {exc.message}"
+                                )
+                            continue
+                        file_path = entry_path
+                        mtime_ns, size, ino, must_reload = -1, -1, -1, True
+                    else:
+                        if (
+                            not name.lower().endswith(".md")
+                            or name.lower() in _IGNORED_INDEX_FILENAMES
+                        ):
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        file_path = Path(entry.path)
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            mtime_ns, size, ino, must_reload = -1, -1, -1, True
+                        else:
+                            identity = st.st_ino if st.st_ino != 0 else st.st_ctime_ns
+                            mtime_ns, size, ino, must_reload = (
+                                st.st_mtime_ns,
+                                st.st_size,
+                                identity,
+                                False,
+                            )
+
+                    key = os.path.normcase(str(file_path))
+                    cached = None if must_reload else prev_cache.get(key)
+                    if (
+                        cached is not None
+                        and cached[0] == mtime_ns
+                        and cached[1] == size
+                        and cached[2] == ino
+                    ):
+                        card = cached[3]
+                    else:
+                        try:
+                            card = load_card(bound_space, space_root, file_path)
+                        except MemDockError as exc:
+                            _warn_stderr(
+                                f"Skipping unreadable card '{name}' in space '{bound_space}': {exc.message}"
+                            )
+                            continue
+                        except OSError as exc:
+                            _warn_stderr(
+                                f"Skipping unreadable card '{name}' in space '{bound_space}': {exc}"
+                            )
+                            continue
+
+                    if not must_reload and mtime_ns >= 0:
+                        next_cache[key] = (mtime_ns, size, ino, card)
+                    loaded_cards.append(card)
+
+        loaded_cards.sort(key=lambda c: c.rel_path)
+        self._cache[bound_space] = next_cache
+
+        unique_cards: list[Card] = []
+        seen_ids: set[str] = set()
+        for card in loaded_cards:
+            if card.id:
+                if card.id in seen_ids:
+                    _warn_stderr(
+                        f"Skipping duplicate card id '{card.id}' in space '{bound_space}' ({card.rel_path})."
+                    )
+                    continue
+                seen_ids.add(card.id)
+            unique_cards.append(card)
+        return unique_cards
+
+    def resolve_tolerant(self, bound_space: str, card_id: str) -> Card | None:
+        """Resolve a card directly from disk in bound_space, skipping corrupt sibling files."""
+        if not isinstance(card_id, str) or not card_id.strip():
+            return None
+        self.invalidate(bound_space)
+        for card in self.scan_space_cards_tolerant(bound_space):
+            if card.id == card_id:
+                return card
+        return None
 
     def _scan_unique_cards_fresh(self, bound_space: str) -> list[Card]:
         if self._config is not None:
