@@ -1036,6 +1036,19 @@ def _handle_hub(rest: list[str]) -> int:
             ErrorCode.INVALID_ARGUMENT,
             "--workspace is required for standalone `memdock hub` (or use --global-snippet).",
         )
+    if args.hub_read_only:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "--hub-read-only is not supported in standalone `memdock hub` mode; "
+            "control write gates via --people-read-only / --digest-read-only, "
+            "or use --global-snippet / --attach for read-only Hub.",
+        )
+    if args.allow_hub_write:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "--allow-hub-write is only valid with --global-snippet; "
+            "standalone `memdock hub` controls write gates via --people-read-only / --digest-read-only.",
+        )
     res = bind_hub_workspace(
         mem_home,
         args.workspace,

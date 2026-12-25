@@ -82,11 +82,17 @@ def _render_config_toml(
     lines: list[str] = [
         "# Memory Hub 独立记忆库配置（由 memdock-bind 确定性维护）",
         f"read_only = {_toml_bool(global_read_only)}",
-        "",
-        "[profile]",
-        f"read_only = {_toml_bool(profile_read_only)}",
-        "",
     ]
+    if not bindings:
+        lines.append("bindings = []")
+    lines.extend(
+        [
+            "",
+            "[profile]",
+            f"read_only = {_toml_bool(profile_read_only)}",
+            "",
+        ]
+    )
     if people_config is not None:
         lines.append("[people]")
         lines.append(f"read_only = {_toml_bool(bool(people_config.get('read_only', True)))}")
@@ -100,10 +106,6 @@ def _render_config_toml(
     if digest_config is not None:
         lines.append("[digest]")
         lines.append(f"read_only = {_toml_bool(bool(digest_config.get('read_only', True)))}")
-        lines.append("")
-
-    if not bindings:
-        lines.append("bindings = []")
         lines.append("")
 
     for b in bindings:
@@ -1035,6 +1037,12 @@ def attach_hub_to_workspace(
         ):
             merged_hub_clients.append(c_item)
 
+    if "antigravity" in merged_hub_clients and binding.space_id.lower() == "hub":
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Cannot attach Antigravity Hub server to a workspace with space_id 'hub' due to server_key collision.",
+        )
+
     if dry_run:
         return {
             "status": "dry_run",
@@ -1103,21 +1111,25 @@ def attach_hub_to_workspace(
     server_names: dict[str, str] = {}
     any_git_exclude = False
 
-    for target_c in merged_hub_clients:
-        res = apply_attached_hub_adapter(
-            client=target_c,
-            workspace=ws_canon,
-            memory_home=mem_home_canon,
-            space_id=binding.space_id,
-            allowed_spaces=eff_allowed,
-            exclude_spaces=eff_exclude,
-            git_exclude=eff_git_exclude,
-        )
-        files_written.extend(res.files_written)
-        notes.extend(res.notes)
-        server_names[target_c] = res.server_name
-        if res.git_exclude_updated:
-            any_git_exclude = True
+    try:
+        for target_c in merged_hub_clients:
+            res = apply_attached_hub_adapter(
+                client=target_c,
+                workspace=ws_canon,
+                memory_home=mem_home_canon,
+                space_id=binding.space_id,
+                allowed_spaces=eff_allowed,
+                exclude_spaces=eff_exclude,
+                git_exclude=eff_git_exclude,
+            )
+            files_written.extend(res.files_written)
+            notes.extend(res.notes)
+            server_names[target_c] = res.server_name
+            if res.git_exclude_updated:
+                any_git_exclude = True
+    except Exception:
+        cfg_path.write_bytes(prev_cfg_bytes)
+        raise
 
     return {
         "status": "attached",

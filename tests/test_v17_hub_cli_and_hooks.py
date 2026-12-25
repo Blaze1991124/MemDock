@@ -579,6 +579,31 @@ def test_standalone_memdock_hub_bootstraps_config_and_rejects_bound_workspace(
     assert cfg.people.read_only is True
     assert cfg.digest.read_only is False
 
+    # Verify raw TOML places `bindings = []` in root table, not under [digest]/[people]/[profile]
+    raw_toml = tomllib.loads((mem_home / "config.toml").read_text(encoding="utf-8"))
+    assert raw_toml["bindings"] == []
+    assert "bindings" not in raw_toml["profile"]
+    assert "bindings" not in raw_toml["people"]
+    assert "bindings" not in raw_toml["digest"]
+
+    # Standalone mode rejects --hub-read-only and --allow-hub-write instead of silently ignoring them
+    for bad_flag in ("--hub-read-only", "--allow-hub-write"):
+        bad_rc = cli.main(
+            [
+                "hub",
+                "--workspace",
+                str(hub_ws),
+                "--memory-home",
+                str(mem_home),
+                "--client",
+                "antigravity",
+                bad_flag,
+            ]
+        )
+        bad_err = capsys.readouterr().err
+        assert bad_rc == 1
+        assert "INVALID_ARGUMENT" in bad_err
+
     plugin_dir = hub_ws / ".agents" / "plugins" / "memory-hub-hub"
     assert json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8")) == {
         "name": "memory-hub-hub"
@@ -765,6 +790,62 @@ def test_memdock_hub_attach_multi_client_verify_and_rejects_unsupported_clients(
         err = capsys.readouterr().err
         assert rc == 1
         assert "INVALID_ARGUMENT" in err
+
+
+def test_attach_hub_rolls_back_config_on_adapter_failure_and_rejects_hub_space_id(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Adapter failure during --attach rolls back config.toml cleanly, and space_id='hub' fails before writing config.toml."""
+    mem_home = tmp_path / "MemoryHome"
+    ws_broken = tmp_path / "BrokenAgProj"
+    ws_broken.mkdir()
+    ws_hub_id = tmp_path / "HubSpaceProj"
+    ws_hub_id.mkdir()
+
+    bind_workspace(mem_home, ws_broken, "work", client="antigravity", read_only=False)
+    bind_workspace(mem_home, ws_hub_id, "hub", client="antigravity", read_only=False)
+
+    cfg_path = mem_home / "config.toml"
+    before_bytes = cfg_path.read_bytes()
+
+    # 1. Antigravity space_id == 'hub' collision rejected before touching config.toml (both dry-run and real)
+    for extra in (["--dry-run"], []):
+        rc_hub = cli.main(
+            [
+                "hub",
+                "--attach",
+                "--workspace",
+                str(ws_hub_id),
+                "--memory-home",
+                str(mem_home),
+                *extra,
+            ]
+        )
+        err_hub = capsys.readouterr().err
+        assert rc_hub == 1
+        assert "INVALID_ARGUMENT" in err_hub
+        assert cfg_path.read_bytes() == before_bytes
+
+    # 2. Adapter failure (missing mcp_config.json) rolls back config.toml to exact prior bytes
+    broken_mcp = ws_broken / ".agents" / "plugins" / "memory-hub-work" / "mcp_config.json"
+    broken_mcp.unlink()
+
+    rc_fail = cli.main(
+        [
+            "hub",
+            "--attach",
+            "--workspace",
+            str(ws_broken),
+            "--memory-home",
+            str(mem_home),
+        ]
+    )
+    err_fail = capsys.readouterr().err
+    assert rc_fail == 1
+    assert "SPACE_UNBOUND" in err_fail
+    assert cfg_path.read_bytes() == before_bytes
+    assert load_config(mem_home).get_space_binding("work").hub_clients == ()
 
 
 def test_memdock_hub_global_snippet_defaults_read_only_and_dry_run(
