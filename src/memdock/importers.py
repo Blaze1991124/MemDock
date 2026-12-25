@@ -1915,16 +1915,28 @@ def _collect_people_csv_items(
 
     raw_bytes = resolved_source.read_bytes()
     csv_text = _decode_csv_bytes(raw_bytes, source_path.name)
+    if "\x00" in csv_text:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Malformed CSV file {source_path.name}: contains NUL byte.",
+        )
 
     reader = csv.DictReader(io.StringIO(csv_text, newline=""), skipinitialspace=True)
     items: list[_PeopleImportItem] = []
     skipped_count = 0
     warnings: list[str] = []
 
-    if reader.fieldnames is None:
-        return items, skipped_count, warnings
+    try:
+        if reader.fieldnames is None:
+            return items, skipped_count, warnings
+        rows = list(enumerate(reader, start=1))
+    except csv.Error as exc:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Malformed CSV file {source_path.name}: {exc}",
+        ) from exc
 
-    for row_num, row in enumerate(reader, start=1):
+    for row_num, row in rows:
         source_key = f"{source_path.name}#row-{row_num}"
         canonical_pairs: list[list[str]] = []
         raw_lines: list[str] = []
@@ -1945,7 +1957,7 @@ def _collect_people_csv_items(
                     ]
                     for idx, extra_val in enumerate(extra_vals, start=1):
                         canonical_pairs.append([f"_extra_{idx}", extra_val])
-                        raw_lines.append(f"_extra_{idx}: {extra_val}")
+                        raw_lines.append(f"_extra_{idx}:\n{extra_val}")
                         if extra_val.strip():
                             unknown_lines.append(
                                 f"- **_extra_{idx}**: {extra_val.strip()}"
@@ -1955,7 +1967,7 @@ def _collect_people_csv_items(
             col_stripped = raw_col.strip()
             val_lf = (raw_val or "").replace("\r\n", "\n").replace("\r", "\n")
             canonical_pairs.append([col_stripped, val_lf])
-            raw_lines.append(f"{col_stripped}: {val_lf}")
+            raw_lines.append(f"{col_stripped}:\n{val_lf}")
 
             val_stripped = val_lf.strip()
             norm_col = " ".join(col_stripped.lower().split())

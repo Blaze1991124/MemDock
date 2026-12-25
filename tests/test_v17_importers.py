@@ -1602,3 +1602,91 @@ def test_import_people_incremental_update_existing_backup_and_rollback(
     assert csv_backups[0].read_bytes() == csv_orig_bytes
 
 
+def test_import_people_csv_multiline_pem_in_unknown_column_and_nul_csv_error(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import csv as _csv
+    import io as _io
+    from memdock.importers import import_people_source
+
+    pem_begin = "-----" + "BEGIN RSA PRIVATE KEY" + "-----"
+    pem_body = "ABCD" * 12
+    pem_end = "-----" + "END RSA PRIVATE KEY" + "-----"
+    fake_pem = f"{pem_begin}\n{pem_body}\n{pem_end}"
+
+    buf = _io.StringIO(newline="")
+    writer = _csv.writer(buf)
+    writer.writerow(["name", "org", "SSHKey"])
+    writer.writerow(["Demo PEM Person", "SecOrg", fake_pem])
+
+    pem_csv = tmp_path / "pem_contacts.csv"
+    pem_csv.write_text(buf.getvalue(), encoding="utf-8", newline="")
+
+    # Default fail-closed: multiline PEM in unknown CSV column MUST be caught and skipped
+    home_skip = tmp_path / "home_skip"
+    res_skip = import_people_source(
+        fmt="people-csv",
+        source_path=pem_csv,
+        memory_home=home_skip,
+        allow_secrets=False,
+    )
+    err_skip = capsys.readouterr().err
+    assert res_skip["imported_count"] == 0
+    assert res_skip["skipped_secrets"] == 1
+    assert res_skip["skipped_count"] == 1
+    assert len(res_skip["secret_findings"]) == 1
+    assert any(
+        f["rule"] == "private_key_block"
+        for f in res_skip["secret_findings"][0]["findings"]
+    )
+    assert pem_body not in err_skip
+    assert pem_begin not in err_skip
+    assert pem_body not in str(res_skip)
+    assert pem_begin not in str(res_skip)
+
+    # Escape hatch: allow_secrets=True imports row with zero secret echo
+    home_allow = tmp_path / "home_allow"
+    res_allow = import_people_source(
+        fmt="people-csv",
+        source_path=pem_csv,
+        memory_home=home_allow,
+        allow_secrets=True,
+    )
+    err_allow = capsys.readouterr().err
+    assert res_allow["imported_count"] == 1
+    assert res_allow["skipped_secrets"] == 0
+    assert res_allow["allowed_secret_files"] == ["pem_contacts.csv#row-1"]
+    assert pem_body not in err_allow
+    assert pem_begin not in err_allow
+    assert pem_body not in str(res_allow)
+    assert pem_begin not in str(res_allow)
+
+    # Malformed CSV containing NUL byte MUST raise MemDockError(INVALID_ARGUMENT), not csv.Error
+    nul_csv = tmp_path / "nul_corrupt.csv"
+    nul_csv.write_bytes(b"name,org\nDemo\x00Person,Org\n")
+    with pytest.raises(MemDockError) as exc_nul:
+        import_people_source(
+            fmt="people-csv",
+            source_path=nul_csv,
+            memory_home=home_skip,
+        )
+    assert exc_nul.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    # Genuine csv.Error (e.g. field exceeding csv.field_size_limit) MUST also map to INVALID_ARGUMENT
+    oversize_csv = tmp_path / "oversize.csv"
+    oversize_csv.write_text(
+        "name,notes\nDemo," + ("a" * (_csv.field_size_limit() + 16)) + "\n",
+        encoding="utf-8",
+        newline="",
+    )
+    with pytest.raises(MemDockError) as exc_csv_err:
+        import_people_source(
+            fmt="people-csv",
+            source_path=oversize_csv,
+            memory_home=home_skip,
+        )
+    assert exc_csv_err.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+
+
