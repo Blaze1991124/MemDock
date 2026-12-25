@@ -1292,3 +1292,144 @@ def test_tool_definitions_keep_exactly_3_tools_and_mode_specific_schema(
             assert "<private>" in instr
 
     anyio.run(_run)
+
+
+# ---------------------------------------------------------------------------
+# 7. Regression: hub composite IDs with space_id starting with p_ / d_
+# ---------------------------------------------------------------------------
+
+
+def test_hub_composite_id_with_p_and_d_space_prefixes(tmp_path: Path) -> None:
+    home = tmp_path / "mem"
+    ws_p = tmp_path / "ws_p_work"
+    ws_d = tmp_path / "ws_d_ops"
+    for d in (
+        ws_p,
+        ws_d,
+        home / "spaces" / "p_work" / "L1",
+        home / "spaces" / "d_ops" / "L1",
+    ):
+        d.mkdir(parents=True, exist_ok=True)
+
+    _write_v17_config(
+        home,
+        [
+            {"workspace": ws_p, "space_id": "p_work", "read_only": False},
+            {"workspace": ws_d, "space_id": "d_ops", "read_only": False},
+        ],
+        read_only=False,
+        people_read_only=False,
+        digest_read_only=False,
+    )
+    _write_card(
+        home,
+        "p_work",
+        "L1/m_1a2b3c4d.md",
+        {
+            "id": "m_1a2b3c4d",
+            "title": "P-Prefix Space Card",
+            "layer": "L1",
+            "validity": "current",
+            "updated": "2026-12-25",
+        },
+        "Body inside p_work space.\n",
+    )
+    _write_card(
+        home,
+        "d_ops",
+        "L1/m_5e6f7a8b.md",
+        {
+            "id": "m_5e6f7a8b",
+            "title": "D-Prefix Space Card",
+            "layer": "L1",
+            "validity": "current",
+            "updated": "2026-12-25",
+        },
+        "Body inside d_ops space.\n",
+    )
+
+    async def _run() -> None:
+        async with _in_process_session(
+            {
+                "memory_home": home,
+                "mode": "hub",
+                "host_approval_verified": True,
+            }
+        ) as (session, _):
+            # mem_read must route composite IDs with p_/d_ space prefixes to space cards
+            read_p = await _call_ok(session, "mem_read", {"id": "p_work/m_1a2b3c4d"})
+            assert read_p["id"] == "p_work/m_1a2b3c4d"
+            assert read_p["space_id"] == "p_work"
+            assert read_p["layer"] == "L1"
+            assert "Body inside p_work space." in read_p["content"]
+
+            read_d = await _call_ok(session, "mem_read", {"id": "d_ops/m_5e6f7a8b"})
+            assert read_d["id"] == "d_ops/m_5e6f7a8b"
+            assert read_d["space_id"] == "d_ops"
+            assert read_d["layer"] == "L1"
+            assert "Body inside d_ops space." in read_d["content"]
+
+            # mem_write with layer="L1" (or layer omitted) on composite ID -> READ_ONLY
+            for target_id, ver in (
+                ("p_work/m_1a2b3c4d", read_p["version"]),
+                ("d_ops/m_5e6f7a8b", read_d["version"]),
+            ):
+                await _call_err(
+                    session,
+                    "mem_write",
+                    {
+                        "action": "update",
+                        "layer": "L1",
+                        "id": target_id,
+                        "base_version": ver,
+                        "changes": {"title": "Blocked"},
+                        "summary": "s",
+                        "evidence": "e",
+                    },
+                    ErrorCode.READ_ONLY,
+                )
+                await _call_err(
+                    session,
+                    "mem_write",
+                    {
+                        "action": "update",
+                        "id": target_id,
+                        "base_version": ver,
+                        "changes": {"title": "Blocked"},
+                        "summary": "s",
+                        "evidence": "e",
+                    },
+                    ErrorCode.READ_ONLY,
+                )
+
+            # mem_write with layer="people" / "digest" and composite ID -> INVALID_ARGUMENT
+            await _call_err(
+                session,
+                "mem_write",
+                {
+                    "action": "update",
+                    "layer": "people",
+                    "id": "p_work/m_1a2b3c4d",
+                    "base_version": read_p["version"],
+                    "changes": {"name": "Wrong"},
+                    "summary": "s",
+                    "evidence": "e",
+                },
+                ErrorCode.INVALID_ARGUMENT,
+            )
+            await _call_err(
+                session,
+                "mem_write",
+                {
+                    "action": "update",
+                    "layer": "digest",
+                    "id": "d_ops/m_5e6f7a8b",
+                    "base_version": read_d["version"],
+                    "changes": {"title": "Wrong"},
+                    "summary": "s",
+                    "evidence": "e",
+                },
+                ErrorCode.INVALID_ARGUMENT,
+            )
+
+    anyio.run(_run)

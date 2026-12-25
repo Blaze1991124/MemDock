@@ -1538,6 +1538,23 @@ def create_server(
                 data = profile_store.read_profile_for_normal_session()
                 return {**data, "data_boundary_notice": DATA_BOUNDARY_NOTICE}
 
+            if "/" in card_id:
+                space_id, raw_card_id = parse_hub_card_id(
+                    card_id, capabilities.allowed_spaces
+                )
+                card = index.resolve_tolerant(space_id, raw_card_id)
+                if card is None:
+                    raise MemDockError(ErrorCode.NOT_FOUND, "Resource not found.")
+                return _build_business_card_read_payload(
+                    config,
+                    space_id,
+                    card,
+                    req_mode=req_mode,
+                    section=section,
+                    include_space_id=True,
+                    include_referenced_people=True,
+                )
+
             if card_id.startswith("p_"):
                 return PeopleStore(config).read_person(
                     card_id,
@@ -1557,23 +1574,6 @@ def create_server(
                     section=section,
                     short_card_chars=validated_short_chars,
                     full_budget_chars=validated_full_budget,
-                )
-
-            if "/" in card_id:
-                space_id, raw_card_id = parse_hub_card_id(
-                    card_id, capabilities.allowed_spaces
-                )
-                card = index.resolve_tolerant(space_id, raw_card_id)
-                if card is None:
-                    raise MemDockError(ErrorCode.NOT_FOUND, "Resource not found.")
-                return _build_business_card_read_payload(
-                    config,
-                    space_id,
-                    card,
-                    req_mode=req_mode,
-                    section=section,
-                    include_space_id=True,
-                    include_referenced_people=True,
                 )
 
             raise MemDockError(ErrorCode.NOT_FOUND, "Resource not found.")
@@ -1678,17 +1678,25 @@ def create_server(
                     "Hub sessions cannot modify user_profile.",
                 )
             if layer is not None and card_id_clean:
-                if layer == "people" and not card_id_clean.startswith("p_"):
+                if layer == "people" and (
+                    not card_id_clean.startswith("p_") or "/" in card_id_clean
+                ):
                     raise MemDockError(
                         ErrorCode.INVALID_ARGUMENT,
                         "layer='people' requires a person id starting with 'p_'.",
                     )
-                if layer == "digest" and not card_id_clean.startswith("d_"):
+                if layer == "digest" and (
+                    not card_id_clean.startswith("d_") or "/" in card_id_clean
+                ):
                     raise MemDockError(
                         ErrorCode.INVALID_ARGUMENT,
                         "layer='digest' requires a digest id starting with 'd_'.",
                     )
-                if layer in {"L0", "L1", "L2"} and card_id_clean.startswith(("p_", "d_")):
+                if (
+                    layer in {"L0", "L1", "L2"}
+                    and card_id_clean.startswith(("p_", "d_"))
+                    and "/" not in card_id_clean
+                ):
                     raise MemDockError(
                         ErrorCode.INVALID_ARGUMENT,
                         "Mismatched layer and id prefix.",
