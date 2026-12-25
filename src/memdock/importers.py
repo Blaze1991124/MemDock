@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from contextlib import nullcontext, suppress
+import csv
 from dataclasses import dataclass, field
 from datetime import date
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -27,7 +29,12 @@ from memdock.config import HubConfig, ProfileConfig, canonical_path
 from memdock.errors import ErrorCode, MemDockError
 from memdock.frontmatter import parse_document, render_new_card, update_frontmatter_lines
 from memdock.index import normalize_text
-from memdock.people import PeopleStore, PersonCard
+from memdock.people import (
+    VALID_PERSON_STATUSES,
+    PeopleStore,
+    PersonCard,
+    load_person_card,
+)
 from memdock.secret_scan import format_findings, scan_card_text
 from memdock.writer import (
     FileLock,
@@ -63,6 +70,178 @@ _JSON_CONTAINER_KEYS: tuple[str, ...] = ("items", "memories", "records", "entrie
 _JSON_CONTENT_KEYS: tuple[str, ...] = ("content", "text", "memory", "body", "note")
 _JSON_TITLE_KEYS: tuple[str, ...] = ("title", "summary", "name")
 _JSON_ALLOWED_SUFFIXES: frozenset[str] = frozenset({".json", ".jsonl"})
+_PEOPLE_FORMATS: frozenset[str] = frozenset({"people-markdown", "people-csv"})
+_PEOPLE_ALIAS_SPLIT_RE = re.compile(r"[,，、;/；]+")
+_PEOPLE_ROUTING_TABLE_RE = re.compile(r"\|[ \t]*:?-{3,}:?[ \t]*\|")
+_PEOPLE_EMBEDDED_DATE_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
+_PEOPLE_BULLET_KV_RE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]+)?([^:\r\n：]{1,60}?)[ \t]*[:：](?:\*\*|__)?[ \t]*(.+?)[ \t]*$"
+)
+_PEOPLE_PLACEHOLDERS: frozenset[str] = frozenset(
+    {
+        "",
+        "-",
+        "—",
+        "–",
+        "--",
+        "---",
+        "tbd",
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "unknown",
+        "无",
+        "暂无",
+        "未知",
+        "待确认",
+        "待核验",
+        "待补充",
+        "待定",
+        "待填",
+        "待填写",
+    }
+)
+_PEOPLE_STATUS_MAP: dict[str, str] = {
+    "已确认": "verified",
+    "已核实": "verified",
+    "已核验": "verified",
+    "停用": "inactive",
+    "归档": "inactive",
+    "已停用": "inactive",
+    "已归档": "inactive",
+    "未确认": "unverified",
+    "待确认": "unverified",
+    "未核验": "unverified",
+    "待核验": "unverified",
+}
+_PEOPLE_MD_KEY_MAP: dict[str, str] = {
+    "org": "org",
+    "organization": "org",
+    "company": "org",
+    "组织": "org",
+    "所属组织": "org",
+    "公司": "org",
+    "单位": "org",
+    "机构": "org",
+    "所属机构": "org",
+    "所属单位": "org",
+    "所属公司": "org",
+    "部门/组织": "org",
+    "组织/公司": "org",
+    "role": "role",
+    "position": "role",
+    "职务": "role",
+    "角色": "role",
+    "职位": "role",
+    "头衔": "role",
+    "职务/项目角色": "role",
+    "职务/角色": "role",
+    "职位/角色": "role",
+    "项目角色": "role",
+    "岗位": "role",
+    "aliases": "aliases",
+    "alias": "aliases",
+    "别名": "aliases",
+    "称呼": "aliases",
+    "称呼/别名": "aliases",
+    "别名/称呼": "aliases",
+    "昵称": "aliases",
+    "花名": "aliases",
+    "常用称呼": "aliases",
+    "disambiguation": "disambiguation",
+    "消歧": "disambiguation",
+    "同名区分": "disambiguation",
+    "区分线索": "disambiguation",
+    "身份消歧": "disambiguation",
+    "消歧说明": "disambiguation",
+    "relationship": "relationship",
+    "relation": "relationship",
+    "关系": "relationship",
+    "关系类型": "relationship",
+    "协作关系": "relationship",
+    "与我关系": "relationship",
+    "tags": "tags",
+    "tag": "tags",
+    "标签": "tags",
+    "status": "status",
+    "状态": "status",
+    "核验状态": "status",
+    "身份状态": "status",
+    "identity_verified_as_of": "identity_verified_as_of",
+    "verified_at": "identity_verified_as_of",
+    "核验日期": "identity_verified_as_of",
+    "确认日期": "identity_verified_as_of",
+    "身份依据与确认日期": "identity_verified_as_of",
+    "身份确认日期": "identity_verified_as_of",
+    "身份核验日期": "identity_verified_as_of",
+    "last_contact_at": "last_contact_at",
+    "最近联系": "last_contact_at",
+    "最后联系": "last_contact_at",
+    "最近联系日期": "last_contact_at",
+    "最后联系日期": "last_contact_at",
+    "visibility": "visibility",
+    "可见性": "visibility",
+}
+_PEOPLE_CSV_COL_MAP: dict[str, str] = {
+    "name": "name",
+    "姓名": "name",
+    "名字": "name",
+    "联系人": "name",
+    "full_name": "name",
+    "full name": "name",
+    "aliases": "aliases",
+    "alias": "aliases",
+    "别名": "aliases",
+    "称呼": "aliases",
+    "昵称": "aliases",
+    "花名": "aliases",
+    "disambiguation": "disambiguation",
+    "消歧": "disambiguation",
+    "同名区分": "disambiguation",
+    "区分线索": "disambiguation",
+    "org": "org",
+    "organization": "org",
+    "company": "org",
+    "组织": "org",
+    "所属组织": "org",
+    "公司": "org",
+    "单位": "org",
+    "机构": "org",
+    "role": "role",
+    "title": "role",
+    "position": "role",
+    "职务": "role",
+    "角色": "role",
+    "职位": "role",
+    "头衔": "role",
+    "relationship": "relationship",
+    "relation": "relationship",
+    "关系": "relationship",
+    "关系类型": "relationship",
+    "tags": "tags",
+    "tag": "tags",
+    "标签": "tags",
+    "status": "status",
+    "状态": "status",
+    "核验状态": "status",
+    "identity_verified_as_of": "identity_verified_as_of",
+    "verified_at": "identity_verified_as_of",
+    "核验日期": "identity_verified_as_of",
+    "确认日期": "identity_verified_as_of",
+    "last_contact_at": "last_contact_at",
+    "最近联系": "last_contact_at",
+    "最后联系": "last_contact_at",
+    "visibility": "visibility",
+    "可见性": "visibility",
+    "notes": "notes",
+    "note": "notes",
+    "bio": "notes",
+    "备注": "notes",
+    "说明": "notes",
+    "背景": "notes",
+}
+_CSV_DECODE_CANDIDATES: tuple[str, ...] = ("utf-8-sig", "utf-8", "gb18030")
 
 __all__ = [
     "ImportSourceItem",
@@ -72,6 +251,7 @@ __all__ = [
     "import_json_source",
     "import_memory_file",
     "import_notion_directory",
+    "import_people_source",
     "resolve_people_links",
 ]
 
@@ -1369,3 +1549,883 @@ def import_memory_file(
         link_people=link_people,
         update_existing=update_existing,
     )
+
+
+@dataclass(frozen=True)
+class _PeopleImportItem:
+    """Normalized source record queued for external `<MEMORY_HOME>/people/` import."""
+
+    source_key: str
+    source_hash: str
+    raw_source_text: str
+    name: str
+    aliases: list[str]
+    disambiguation: str | None
+    org: str | None
+    role: str | None
+    relationship: str | None
+    tags: list[str]
+    status: str
+    identity_verified_as_of: str | None
+    last_contact_at: str | None
+    visibility: str
+    updated: str
+    body: str
+
+
+def _assert_people_non_overlapping(resolved_source: Path, people_dir: Path) -> None:
+    resolved_people = Path(os.path.realpath(os.fspath(people_dir)))
+    if _is_inside_or_equal(resolved_people, resolved_source) or _is_inside_or_equal(
+        resolved_source, resolved_people
+    ):
+        raise MemDockError(
+            ErrorCode.GUARD_FAILED,
+            "Source path and target people directory must not overlap.",
+        )
+
+
+def _is_people_placeholder(value: str) -> bool:
+    stripped = value.strip()
+    if stripped.casefold() in _PEOPLE_PLACEHOLDERS:
+        return True
+    if (stripped.startswith("(") and stripped.endswith(")")) or (
+        stripped.startswith("（") and stripped.endswith("）")
+    ):
+        inner = stripped[1:-1].strip()
+        if inner.casefold() in _PEOPLE_PLACEHOLDERS:
+            return True
+    return False
+
+
+def _clean_people_scalar(value: Any) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    if _is_people_placeholder(text):
+        return None
+    return text
+
+
+def _parse_people_multi_value(value: Any) -> list[str]:
+    tokens: list[str] = []
+    if isinstance(value, (list, tuple)):
+        for entry in value:
+            if entry is None or isinstance(entry, bool):
+                continue
+            for part in _PEOPLE_ALIAS_SPLIT_RE.split(str(entry)):
+                cleaned = _clean_people_scalar(part)
+                if cleaned is not None:
+                    tokens.append(cleaned)
+    elif isinstance(value, str):
+        for part in _PEOPLE_ALIAS_SPLIT_RE.split(value):
+            cleaned = _clean_people_scalar(part)
+            if cleaned is not None:
+                tokens.append(cleaned)
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        if tok not in seen:
+            seen.add(tok)
+            deduped.append(tok)
+    return deduped
+
+
+def _extract_people_date(value: Any) -> str | None:
+    cleaned = _clean_people_scalar(value)
+    if cleaned is None:
+        return None
+    direct = _normalize_iso_date(cleaned)
+    if direct is not None:
+        return direct
+    for match in _PEOPLE_EMBEDDED_DATE_RE.finditer(cleaned):
+        candidate = match.group(1)
+        try:
+            date.fromisoformat(candidate)
+        except ValueError:
+            continue
+        return candidate
+    return None
+
+
+def _normalize_people_status(value: Any) -> str:
+    if value is None or isinstance(value, bool):
+        return "unverified"
+    cleaned = str(value).strip()
+    if not cleaned:
+        return "unverified"
+    lowered = cleaned.lower()
+    if lowered in VALID_PERSON_STATUSES:
+        return lowered
+    if cleaned in _PEOPLE_STATUS_MAP:
+        return _PEOPLE_STATUS_MAP[cleaned]
+    return "unverified"
+
+
+def _normalize_people_visibility(value: Any) -> str:
+    cleaned = _clean_import_str(value)
+    if cleaned is not None and cleaned.lower() == "shareable":
+        return "shareable"
+    return "private"
+
+
+def _extract_first_h1(body: str) -> str | None:
+    fence_char: str | None = None
+    fence_len = 0
+    for raw_line in _split_lines_keep_endings(body):
+        line_no_eol = raw_line.rstrip("\r\n")
+        in_fence = fence_char is not None
+        fence_char, fence_len, is_fence_line = _update_fence_state(
+            line_no_eol, fence_char, fence_len
+        )
+        if in_fence or is_fence_line:
+            continue
+        match = _ATX_H1_RE.match(line_no_eol)
+        if match is not None:
+            cleaned = _clean_people_scalar(match.group(1))
+            if cleaned is not None:
+                return cleaned
+    return None
+
+
+def _extract_people_bullets(body: str) -> dict[str, str]:
+    extracted: dict[str, str] = {}
+    fence_char: str | None = None
+    fence_len = 0
+    for raw_line in _split_lines_keep_endings(body):
+        line_no_eol = raw_line.rstrip("\r\n")
+        in_fence = fence_char is not None
+        fence_char, fence_len, is_fence_line = _update_fence_state(
+            line_no_eol, fence_char, fence_len
+        )
+        if in_fence or is_fence_line:
+            continue
+        match = _PEOPLE_BULLET_KV_RE.match(line_no_eol)
+        if match is None:
+            continue
+        raw_key = match.group(1).strip(" \t*_`")
+        norm_key = " ".join(raw_key.lower().split())
+        canonical = _PEOPLE_MD_KEY_MAP.get(norm_key)
+        if canonical is None or canonical in extracted:
+            continue
+        raw_val = match.group(2).strip()
+        if not _is_people_placeholder(raw_val):
+            extracted[canonical] = raw_val
+    return extracted
+
+
+def _lookup_people_fm(fm: dict[str, Any], canonical: str) -> Any:
+    if canonical in fm and fm[canonical] is not None:
+        val = fm[canonical]
+        if isinstance(val, (list, tuple)):
+            if _parse_people_multi_value(val):
+                return val
+        elif _clean_people_scalar(val) is not None:
+            return val
+    for raw_key, raw_val in fm.items():
+        if not isinstance(raw_key, str) or raw_val is None:
+            continue
+        norm_key = " ".join(raw_key.strip().lower().split())
+        if _PEOPLE_MD_KEY_MAP.get(norm_key) != canonical:
+            continue
+        if isinstance(raw_val, (list, tuple)):
+            if _parse_people_multi_value(raw_val):
+                return raw_val
+        elif _clean_people_scalar(raw_val) is not None:
+            return raw_val
+    return None
+
+
+def _is_people_template_file(stem: str, fm: dict[str, Any]) -> bool:
+    stem_cf = stem.casefold()
+    if "template" in stem_cf or "模板" in stem:
+        return True
+    fm_status = _clean_import_str(fm.get("status"))
+    if fm_status is not None and (
+        fm_status.casefold() == "template" or fm_status == "模板"
+    ):
+        return True
+    return False
+
+
+def _is_people_routing_index(stem: str, body: str) -> bool:
+    stem_cf = stem.casefold()
+    if "index" not in stem_cf and "索引" not in stem:
+        return False
+    return _PEOPLE_ROUTING_TABLE_RE.search(_strip_fenced_code_blocks(body)) is not None
+
+
+def _collect_people_markdown_items(
+    source_path: Path,
+    people_dir: Path,
+    today_str: str,
+) -> tuple[list[_PeopleImportItem], int, list[str]]:
+    if source_path.is_symlink() or not source_path.exists():
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Source path does not exist or is a symlink.",
+        )
+
+    skipped_count = 0
+    if source_path.is_file():
+        resolved_source = _validate_source_file(
+            source_path, allowed_suffixes=frozenset({".md"})
+        )
+        _assert_people_non_overlapping(resolved_source, people_dir)
+        source_files = [(Path(source_path.name), source_path.name, resolved_source)]
+    elif source_path.is_dir():
+        resolved_source = _validate_source_dir(source_path)
+        _assert_people_non_overlapping(resolved_source, people_dir)
+        source_files, skipped_count, _skipped_hidden = _collect_directory_files(
+            resolved_source,
+            allowed_suffixes=frozenset({".md"}),
+        )
+    else:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Source path must be a .md file or directory for people-markdown.",
+        )
+
+    items: list[_PeopleImportItem] = []
+    warnings: list[str] = []
+
+    for rel, source_key, src_file in source_files:
+        raw_text = _read_utf8_text(src_file, source_key)
+        parsed = parse_document(raw_text)
+        fm = dict(parsed.frontmatter) if isinstance(parsed.frontmatter, dict) else {}
+
+        if _is_people_template_file(rel.stem, fm):
+            skipped_count += 1
+            msg = f"{source_key}: skipped people template file."
+            warnings.append(msg)
+            _log("WARN", msg)
+            continue
+
+        if _is_people_routing_index(rel.stem, parsed.body):
+            skipped_count += 1
+            msg = f"{source_key}: skipped people routing index file."
+            warnings.append(msg)
+            _log("WARN", msg)
+            continue
+
+        bullets = _extract_people_bullets(parsed.body)
+
+        name = (
+            _clean_people_scalar(fm.get("name"))
+            or _clean_people_scalar(fm.get("title"))
+            or _extract_first_h1(parsed.body)
+            or rel.stem.strip()
+        )
+
+        fm_aliases = _lookup_people_fm(fm, "aliases")
+        aliases = (
+            _parse_people_multi_value(fm_aliases)
+            if fm_aliases is not None
+            else _parse_people_multi_value(bullets.get("aliases"))
+        )
+
+        fm_tags = _lookup_people_fm(fm, "tags")
+        tags = (
+            _parse_people_multi_value(fm_tags)
+            if fm_tags is not None
+            else _parse_people_multi_value(bullets.get("tags"))
+        )
+
+        org = _clean_people_scalar(_lookup_people_fm(fm, "org")) or _clean_people_scalar(
+            bullets.get("org")
+        )
+        role = _clean_people_scalar(
+            _lookup_people_fm(fm, "role")
+        ) or _clean_people_scalar(bullets.get("role"))
+        disambiguation = _clean_people_scalar(
+            _lookup_people_fm(fm, "disambiguation")
+        ) or _clean_people_scalar(bullets.get("disambiguation"))
+        relationship = _clean_people_scalar(
+            _lookup_people_fm(fm, "relationship")
+        ) or _clean_people_scalar(bullets.get("relationship"))
+
+        raw_status = _lookup_people_fm(fm, "status")
+        if raw_status is None:
+            raw_status = bullets.get("status")
+        status = _normalize_people_status(raw_status)
+
+        identity_verified_as_of = _extract_people_date(
+            _lookup_people_fm(fm, "identity_verified_as_of")
+        ) or _extract_people_date(bullets.get("identity_verified_as_of"))
+        last_contact_at = _extract_people_date(
+            _lookup_people_fm(fm, "last_contact_at")
+        ) or _extract_people_date(bullets.get("last_contact_at"))
+
+        raw_vis = _lookup_people_fm(fm, "visibility")
+        if raw_vis is None:
+            raw_vis = bullets.get("visibility")
+        visibility = _normalize_people_visibility(raw_vis)
+
+        updated = (
+            _extract_people_date(fm.get("updated"))
+            or _extract_people_date(fm.get("updated_at"))
+            or today_str
+        )
+
+        items.append(
+            _PeopleImportItem(
+                source_key=source_key,
+                source_hash=compute_source_hash(raw_text),
+                raw_source_text=raw_text,
+                name=name,
+                aliases=aliases,
+                disambiguation=disambiguation,
+                org=org,
+                role=role,
+                relationship=relationship,
+                tags=tags,
+                status=status,
+                identity_verified_as_of=identity_verified_as_of,
+                last_contact_at=last_contact_at,
+                visibility=visibility,
+                updated=updated,
+                body=parsed.body,
+            )
+        )
+
+    return items, skipped_count, warnings
+
+
+def _decode_csv_bytes(raw_bytes: bytes, filename: str) -> str:
+    for encoding in _CSV_DECODE_CANDIDATES:
+        try:
+            return raw_bytes.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise MemDockError(
+        ErrorCode.INVALID_ARGUMENT,
+        f"Unable to decode CSV file {filename} using UTF-8 or GB18030.",
+    )
+
+
+def _collect_people_csv_items(
+    source_path: Path,
+    people_dir: Path,
+    today_str: str,
+) -> tuple[list[_PeopleImportItem], int, list[str]]:
+    resolved_source = _validate_source_file(
+        source_path, allowed_suffixes=frozenset({".csv"})
+    )
+    _assert_people_non_overlapping(resolved_source, people_dir)
+
+    raw_bytes = resolved_source.read_bytes()
+    csv_text = _decode_csv_bytes(raw_bytes, source_path.name)
+
+    reader = csv.DictReader(io.StringIO(csv_text, newline=""), skipinitialspace=True)
+    items: list[_PeopleImportItem] = []
+    skipped_count = 0
+    warnings: list[str] = []
+
+    if reader.fieldnames is None:
+        return items, skipped_count, warnings
+
+    for row_num, row in enumerate(reader, start=1):
+        source_key = f"{source_path.name}#row-{row_num}"
+        canonical_pairs: list[list[str]] = []
+        raw_lines: list[str] = []
+
+        mapped_scalars: dict[str, str] = {}
+        mapped_aliases: list[str] = []
+        mapped_tags: list[str] = []
+        notes_parts: list[str] = []
+        unknown_lines: list[str] = []
+
+        for raw_col, raw_val in row.items():
+            if raw_col is None:
+                if isinstance(raw_val, list):
+                    extra_vals = [
+                        str(v).replace("\r\n", "\n").replace("\r", "\n")
+                        for v in raw_val
+                        if v is not None
+                    ]
+                    for idx, extra_val in enumerate(extra_vals, start=1):
+                        canonical_pairs.append([f"_extra_{idx}", extra_val])
+                        raw_lines.append(f"_extra_{idx}: {extra_val}")
+                        if extra_val.strip():
+                            unknown_lines.append(
+                                f"- **_extra_{idx}**: {extra_val.strip()}"
+                            )
+                continue
+
+            col_stripped = raw_col.strip()
+            val_lf = (raw_val or "").replace("\r\n", "\n").replace("\r", "\n")
+            canonical_pairs.append([col_stripped, val_lf])
+            raw_lines.append(f"{col_stripped}: {val_lf}")
+
+            val_stripped = val_lf.strip()
+            norm_col = " ".join(col_stripped.lower().split())
+            canonical = _PEOPLE_CSV_COL_MAP.get(norm_col)
+
+            if canonical is None:
+                if col_stripped and val_stripped:
+                    unknown_lines.append(f"- **{col_stripped}**: {val_stripped}")
+                continue
+
+            if canonical == "aliases":
+                for item_tok in _parse_people_multi_value(val_stripped):
+                    if item_tok not in mapped_aliases:
+                        mapped_aliases.append(item_tok)
+            elif canonical == "tags":
+                for item_tok in _parse_people_multi_value(val_stripped):
+                    if item_tok not in mapped_tags:
+                        mapped_tags.append(item_tok)
+            elif canonical == "notes":
+                if val_stripped:
+                    notes_parts.append(val_stripped)
+            elif canonical not in mapped_scalars and val_stripped:
+                mapped_scalars[canonical] = val_stripped
+
+        raw_name = mapped_scalars.get("name", "").strip()
+        if not raw_name:
+            skipped_count += 1
+            msg = f"{source_key}: skipped CSV row with empty name."
+            warnings.append(msg)
+            _log("WARN", msg)
+            continue
+
+        canonical_json = json.dumps(
+            canonical_pairs, ensure_ascii=False, separators=(",", ":")
+        )
+        source_hash = compute_source_hash(canonical_json)
+        raw_source_text = "\n".join(raw_lines) + "\n"
+
+        body_sections: list[str] = []
+        if notes_parts:
+            body_sections.append("\n\n".join(notes_parts))
+        if unknown_lines:
+            body_sections.append("\n".join(unknown_lines))
+        body = ("\n\n".join(body_sections) + "\n") if body_sections else ""
+
+        items.append(
+            _PeopleImportItem(
+                source_key=source_key,
+                source_hash=source_hash,
+                raw_source_text=raw_source_text,
+                name=raw_name,
+                aliases=mapped_aliases,
+                disambiguation=_clean_people_scalar(
+                    mapped_scalars.get("disambiguation")
+                ),
+                org=_clean_people_scalar(mapped_scalars.get("org")),
+                role=_clean_people_scalar(mapped_scalars.get("role")),
+                relationship=_clean_people_scalar(mapped_scalars.get("relationship")),
+                tags=mapped_tags,
+                status=_normalize_people_status(mapped_scalars.get("status")),
+                identity_verified_as_of=_extract_people_date(
+                    mapped_scalars.get("identity_verified_as_of")
+                ),
+                last_contact_at=_extract_people_date(
+                    mapped_scalars.get("last_contact_at")
+                ),
+                visibility=_normalize_people_visibility(
+                    mapped_scalars.get("visibility")
+                ),
+                updated=today_str,
+                body=body,
+            )
+        )
+
+    return items, skipped_count, warnings
+
+
+def _pick_person_id(
+    source_key: str,
+    used_ids: set[str],
+    used_filenames: set[str],
+) -> str:
+    digest = hashlib.sha256(f"people:{source_key}".encode("utf-8")).hexdigest()
+    for length in range(8, len(digest) + 1):
+        candidate = f"p_{digest[:length]}"
+        if (
+            candidate not in used_ids
+            and os.path.normcase(f"{candidate}.md") not in used_filenames
+        ):
+            return candidate
+    counter = 2
+    while True:
+        alt = hashlib.sha256(
+            f"people:{source_key}:{counter}".encode("utf-8")
+        ).hexdigest()[:8]
+        candidate = f"p_{alt}"
+        if (
+            candidate not in used_ids
+            and os.path.normcase(f"{candidate}.md") not in used_filenames
+        ):
+            return candidate
+        counter += 1
+
+
+def _render_person_card(
+    pid: str,
+    item: _PeopleImportItem,
+    disambiguation: str | None,
+) -> str:
+    fm: dict[str, Any] = {
+        "id": pid,
+        "name": item.name,
+    }
+    if item.aliases:
+        fm["aliases"] = item.aliases
+    if disambiguation is not None:
+        fm["disambiguation"] = disambiguation
+    if item.org is not None:
+        fm["org"] = item.org
+    if item.role is not None:
+        fm["role"] = item.role
+    if item.relationship is not None:
+        fm["relationship"] = item.relationship
+    fm["status"] = item.status
+    if item.identity_verified_as_of is not None:
+        fm["identity_verified_as_of"] = item.identity_verified_as_of
+    if item.last_contact_at is not None:
+        fm["last_contact_at"] = item.last_contact_at
+    fm["visibility"] = item.visibility
+    if item.tags:
+        fm["tags"] = item.tags
+    fm["updated"] = item.updated
+    fm["imported_from"] = item.source_key
+    fm["imported_source_hash"] = item.source_hash
+    return render_new_card(fm, item.body)
+
+
+def import_people_source(
+    *,
+    fmt: str,
+    source_path: Path,
+    memory_home: Path,
+    dry_run: bool = False,
+    allow_secrets: bool = False,
+    update_existing: bool = False,
+) -> dict[str, Any]:
+    """Import people cards from Markdown or CSV into external `<MEMORY_HOME>/people/`."""
+    if fmt not in _PEOPLE_FORMATS:
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Unsupported people import format {fmt!r}: expected 'people-markdown' or 'people-csv'.",
+        )
+
+    resolved_home = canonical_path(memory_home)
+    people_dir = resolved_home / "people"
+    today_str = date.today().isoformat()
+
+    if fmt == "people-markdown":
+        items, skipped_count, warnings = _collect_people_markdown_items(
+            source_path, people_dir, today_str
+        )
+    else:
+        items, skipped_count, warnings = _collect_people_csv_items(
+            source_path, people_dir, today_str
+        )
+
+    if dry_run:
+        lock_ctx: Any = nullcontext()
+    else:
+        locks_dir = resolved_home / "private" / "locks"
+        locks_dir.mkdir(parents=True, exist_ok=True)
+        lock_ctx = FileLock(locks_dir / "people.lock")
+
+    skipped_unchanged = 0
+    skipped_duplicates = 0
+    skipped_secrets = 0
+    changed_sources: list[str] = []
+    potential_duplicates: list[dict[str, Any]] = []
+    secret_findings_report: list[dict[str, Any]] = []
+    allowed_secret_files: list[str] = []
+
+    planned_creates: list[tuple[Path, str, bytes]] = []
+    planned_updates: list[tuple[Path, str, str, bytes]] = []
+
+    cfg = HubConfig(
+        memory_home=resolved_home,
+        read_only=True,
+        profile=ProfileConfig(read_only=True),
+        bindings=(),
+    )
+
+    with lock_ctx:
+        existing_people = PeopleStore(cfg).list_all_people(tolerant=True)
+        used_ids: set[str] = {p.id for p in existing_people}
+        used_filenames: set[str] = set()
+        if people_dir.is_dir():
+            for entry in people_dir.iterdir():
+                used_filenames.add(os.path.normcase(entry.name))
+
+        existing_by_source: dict[str, PersonCard] = {}
+        known_by_name_org: dict[tuple[str, str], list[str]] = defaultdict(list)
+        known_by_name: dict[str, list[str]] = defaultdict(list)
+
+        for person in existing_people:
+            src_key = _clean_import_str(person.frontmatter.get("imported_from"))
+            if src_key is not None:
+                existing_by_source.setdefault(src_key, person)
+            p_name = normalize_text(person.name)
+            p_org = normalize_text(person.org or "")
+            if p_name:
+                known_by_name_org[(p_name, p_org)].append(person.id)
+                known_by_name[p_name].append(person.id)
+
+        def _handle_secret_findings(source_key: str, findings: list[Any]) -> bool:
+            nonlocal skipped_secrets, skipped_count
+            summary = format_findings(findings)
+            secret_findings_report.append(
+                {
+                    "source": source_key,
+                    "findings": [
+                        {"rule": f.rule_id, "region": f.region, "line": f.line}
+                        for f in findings
+                    ],
+                }
+            )
+            if not allow_secrets:
+                skipped_secrets += 1
+                skipped_count += 1
+                msg = f"{source_key}: skipped, potential credential at {summary}."
+                warnings.append(msg)
+                _log("WARN", msg)
+                return True
+            allowed_secret_files.append(source_key)
+            msg = (
+                f"{source_key}: allowed via --allow-secrets, "
+                f"potential credential at {summary}."
+            )
+            warnings.append(msg)
+            _log("WARN", msg)
+            return False
+
+        for item in items:
+            raw_findings = scan_card_text(item.raw_source_text)
+            if raw_findings and _handle_secret_findings(item.source_key, raw_findings):
+                continue
+
+            existing_card = existing_by_source.get(item.source_key)
+            norm_name = normalize_text(item.name)
+            norm_org = normalize_text(item.org or "")
+            disambiguation = item.disambiguation
+            item_potential_dup: dict[str, Any] | None = None
+            item_warnings: list[str] = []
+
+            if existing_card is not None:
+                existing_hash = _clean_import_str(
+                    existing_card.frontmatter.get("imported_source_hash")
+                )
+                if existing_hash == item.source_hash:
+                    skipped_unchanged += 1
+                    continue
+                if not update_existing:
+                    changed_sources.append(item.source_key)
+                    msg = (
+                        f"{item.source_key}: source modified since last import; "
+                        "skipped (pass --update-existing to overwrite in place)."
+                    )
+                    warnings.append(msg)
+                    _log("WARN", msg)
+                    continue
+                pid = existing_card.id
+                other_same_name = [
+                    eid
+                    for eid in known_by_name.get(norm_name, ())
+                    if eid != existing_card.id
+                ]
+                if disambiguation is None and other_same_name:
+                    disambiguation = (
+                        f"org: {item.org}" if item.org else "disambiguation needed"
+                    )
+            else:
+                if norm_name and (norm_name, norm_org) in known_by_name_org:
+                    skipped_duplicates += 1
+                    msg = (
+                        f"{item.source_key}: skipped duplicate person "
+                        f"'{item.name}' (org={item.org or ''!r})."
+                    )
+                    warnings.append(msg)
+                    _log("WARN", msg)
+                    continue
+
+                if norm_name and norm_name in known_by_name:
+                    existing_ids = sorted(set(known_by_name[norm_name]))
+                    if disambiguation is None:
+                        disambiguation = (
+                            f"org: {item.org}" if item.org else "disambiguation needed"
+                        )
+                    item_potential_dup = {
+                        "source": item.source_key,
+                        "name": item.name,
+                        "org": item.org,
+                        "existing_ids": existing_ids,
+                    }
+                    item_warnings.append(
+                        f"{item.source_key}: potential duplicate name '{item.name}' "
+                        f"with different org ({item.org or ''!r}); existing IDs: "
+                        f"{', '.join(existing_ids)}."
+                    )
+
+                pid = _pick_person_id(item.source_key, used_ids, used_filenames)
+
+            rendered_text = _render_person_card(pid, item, disambiguation)
+            if not raw_findings:
+                out_findings = scan_card_text(rendered_text)
+                if out_findings and _handle_secret_findings(
+                    item.source_key, out_findings
+                ):
+                    continue
+
+            if existing_card is None:
+                used_ids.add(pid)
+                used_filenames.add(os.path.normcase(f"{pid}.md"))
+            else:
+                old_name = normalize_text(existing_card.name)
+                old_org = normalize_text(existing_card.org or "")
+                if (old_name, old_org) != (norm_name, norm_org):
+                    old_bucket = known_by_name_org.get((old_name, old_org))
+                    if old_bucket and pid in old_bucket:
+                        old_bucket.remove(pid)
+                        if not old_bucket:
+                            del known_by_name_org[(old_name, old_org)]
+                if old_name != norm_name:
+                    old_name_bucket = known_by_name.get(old_name)
+                    if old_name_bucket and pid in old_name_bucket:
+                        old_name_bucket.remove(pid)
+                        if not old_name_bucket:
+                            del known_by_name[old_name]
+            if norm_name:
+                if pid not in known_by_name_org[(norm_name, norm_org)]:
+                    known_by_name_org[(norm_name, norm_org)].append(pid)
+                if pid not in known_by_name[norm_name]:
+                    known_by_name[norm_name].append(pid)
+            if item_potential_dup is not None:
+                potential_duplicates.append(item_potential_dup)
+            for msg in item_warnings:
+                warnings.append(msg)
+                _log("WARN", msg)
+
+            out_bytes = rendered_text.encode("utf-8")
+            if existing_card is not None:
+                planned_updates.append(
+                    (existing_card.file_path, existing_card.rel_path, pid, out_bytes)
+                )
+            else:
+                dst_rel = f"{pid}.md"
+                planned_creates.append((people_dir / dst_rel, dst_rel, out_bytes))
+
+        if dry_run:
+            return {
+                "format": fmt,
+                "target_dir": str(people_dir),
+                "dry_run": True,
+                "imported_count": len(planned_creates),
+                "planned_files": [rel_dst for _dst, rel_dst, _data in planned_creates],
+                "updated_count": len(planned_updates),
+                "planned_updates": [
+                    rel_dst for _dst, rel_dst, _pid, _data in planned_updates
+                ],
+                "skipped_count": skipped_count,
+                "skipped_unchanged": skipped_unchanged,
+                "skipped_duplicates": skipped_duplicates,
+                "changed_sources": changed_sources,
+                "potential_duplicates": potential_duplicates,
+                "skipped_secrets": skipped_secrets,
+                "secret_findings": secret_findings_report,
+                "allowed_secret_files": allowed_secret_files,
+                "warning_count": len(warnings),
+                "warnings": warnings,
+            }
+
+        created_paths: list[Path] = []
+        updated_backups: list[tuple[Path, bytes]] = []
+        created_people_dir = bool(planned_creates) and not people_dir.exists()
+        backups_dir = resolved_home / "private" / "backups"
+
+        try:
+            if planned_updates:
+                backups_dir.mkdir(parents=True, exist_ok=True)
+                for dst_path, _rel_dst, pid, out_bytes in planned_updates:
+                    orig_bytes = dst_path.read_bytes()
+                    backup_name = (
+                        f"{_utc_timestamp()}_{secrets.token_hex(2)}_"
+                        f"people_{_safe_filename_token(pid)}.md"
+                    )
+                    _write_bytes_fsync(backups_dir / backup_name, orig_bytes)
+                    _atomic_write_bytes(dst_path, out_bytes)
+                    updated_backups.append((dst_path, orig_bytes))
+
+            if planned_creates:
+                people_dir.mkdir(parents=True, exist_ok=True)
+                for dst_path, _rel_dst, out_bytes in planned_creates:
+                    if dst_path.exists():
+                        raise MemDockError(
+                            ErrorCode.GUARD_FAILED,
+                            f"Refusing to overwrite existing person card: {dst_path.name}",
+                        )
+                    _atomic_write_bytes(dst_path, out_bytes)
+                    created_paths.append(dst_path)
+
+            verified_by_path: dict[str, PersonCard] = {}
+            for written_path in [*created_paths, *(p for p, _ in updated_backups)]:
+                card = load_person_card(people_dir, written_path)
+                if not PERSON_ID_RE.fullmatch(card.id):
+                    raise MemDockError(
+                        ErrorCode.GUARD_FAILED,
+                        f"Imported person card has invalid ID: {written_path.name}",
+                    )
+                verified_by_path[
+                    os.path.normcase(os.path.realpath(os.fspath(written_path)))
+                ] = card
+
+            seen_ids: set[str] = set()
+            if people_dir.is_dir():
+                for entry in sorted(people_dir.iterdir(), key=lambda p: p.name):
+                    if entry.name.startswith(".") or not entry.name.lower().endswith(
+                        ".md"
+                    ):
+                        continue
+                    if entry.is_symlink() or not entry.is_file():
+                        continue
+                    entry_key = os.path.normcase(os.path.realpath(os.fspath(entry)))
+                    pcard = verified_by_path.get(entry_key)
+                    if pcard is None:
+                        try:
+                            pcard = load_person_card(people_dir, entry)
+                        except MemDockError:
+                            continue
+                    if pcard.id in seen_ids:
+                        raise MemDockError(
+                            ErrorCode.DUPLICATE_ID,
+                            f"Duplicate person card ID '{pcard.id}' detected after import.",
+                        )
+                    seen_ids.add(pcard.id)
+        except Exception:
+            for created_path in reversed(created_paths):
+                with suppress(OSError):
+                    created_path.unlink(missing_ok=True)
+            for updated_path, orig_bytes in reversed(updated_backups):
+                with suppress(OSError):
+                    _atomic_write_bytes(updated_path, orig_bytes)
+            if created_people_dir:
+                with suppress(OSError):
+                    people_dir.rmdir()
+            raise
+
+    return {
+        "format": fmt,
+        "target_dir": str(people_dir),
+        "dry_run": False,
+        "imported_count": len(created_paths),
+        "imported_files": [rel_dst for _dst, rel_dst, _data in planned_creates],
+        "updated_count": len(updated_backups),
+        "updated_files": [rel_dst for _dst, rel_dst, _pid, _data in planned_updates],
+        "skipped_count": skipped_count,
+        "skipped_unchanged": skipped_unchanged,
+        "skipped_duplicates": skipped_duplicates,
+        "changed_sources": changed_sources,
+        "potential_duplicates": potential_duplicates,
+        "skipped_secrets": skipped_secrets,
+        "secret_findings": secret_findings_report,
+        "allowed_secret_files": allowed_secret_files,
+        "warning_count": len(warnings),
+        "warnings": warnings,
+    }

@@ -1085,3 +1085,520 @@ def test_import_memory_file_auto_split_levels_fences_and_incremental(
             split_level=3,
         )
     assert exc_level.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+
+# ---------------------------------------------------------------------------
+# Task 3: People Multi-Source Importers (people-markdown & people-csv)
+# ---------------------------------------------------------------------------
+
+
+def test_import_people_markdown_dir_and_single_file_parsing_skips_and_dedup(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from memdock.importers import import_people_source
+    from memdock.people import load_person_card
+
+    src = tmp_path / "people_notes"
+    (src / "sub").mkdir(parents=True)
+
+    # Skipped files: templates, routing index, hidden
+    (src / "__模板.md").write_text("# 人物卡模板\n\n- **所属组织**：待确认\n", encoding="utf-8")
+    (src / "person_template.md").write_text("# Template\n", encoding="utf-8")
+    (src / "custom_tpl.md").write_text(
+        "---\nstatus: 模板\nname: 空白人物\n---\nBody\n",
+        encoding="utf-8",
+    )
+    (src / "人脉索引.md").write_text(
+        "# 人脉索引\n\n| 姓名 | 组织 |\n|---|---|\n| 示例人物甲 | 示例科技 |\n",
+        encoding="utf-8",
+    )
+    (src / ".hidden.md").write_text("# Hidden\n", encoding="utf-8")
+
+    # Person 1: ZH bullets, no frontmatter, H1 name, full body preserved
+    person_a_text = (
+        "# 示例人物甲\n\n"
+        "- **所属组织**：示例科技\n"
+        "- **职务/项目角色**：技术负责人\n"
+        "- **称呼/别名**：阿甲、甲工；DemoA\n"
+        "- **消歧**：研发中心基础设施\n"
+        "- **关系**：核心合作方\n"
+        "- **标签**：架构, 基础设施\n"
+        "- **状态**：已确认\n"
+        "- **身份依据与确认日期**：会议纪要确认 2026-11-15\n\n"
+        "## 协作记录\n\n"
+        "2026-11-15 共同评审了核心架构方案。\n"
+    )
+    (src / "01_person_a.md").write_text(person_a_text, encoding="utf-8", newline="\n")
+
+    # Person 2: Frontmatter + EN bullets + placeholders ignored + shareable visibility
+    person_b_text = (
+        "---\n"
+        "title: Demo Contact Beta\n"
+        "visibility: shareable\n"
+        "updated: 2026-12-01\n"
+        "---\n\n"
+        "- **org**: Beta Labs\n"
+        "- role: Product Lead\n"
+        "- aliases: Beta, 小乙; 待确认\n"
+        "- disambiguation: TBD\n"
+        "- relationship: -\n"
+        "- identity_verified_as_of: N/A\n"
+        "- last_contact_at: 2026-12-10\n\n"
+        "Follow-up notes preserved intact.\n"
+    )
+    (src / "sub" / "02_person_b.md").write_text(
+        person_b_text, encoding="utf-8", newline="\n"
+    )
+
+    # Person 3: Exact (name, org) duplicate of Person 1 -> skipped as duplicate
+    (src / "03_person_a_dup.md").write_text(
+        "# 示例人物甲\n\n- **所属组织**：示例科技\n- **职务/项目角色**：顾问\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    # Person 4: Same name as Person 1, DIFFERENT org -> imported + disambiguation + potential_duplicates
+    (src / "04_person_a_other_org.md").write_text(
+        "# 示例人物甲\n\n- **所属组织**：星河创新\n- **职务/项目角色**：产品总监\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    home = tmp_path / "memory_home"
+
+    # Dry-run creates zero files and zero lock directories
+    dry = import_people_source(
+        fmt="people-markdown",
+        source_path=src,
+        memory_home=home,
+        dry_run=True,
+    )
+    assert dry["format"] == "people-markdown"
+    assert dry["dry_run"] is True
+    assert dry["imported_count"] == 3
+    assert len(dry["planned_files"]) == 3
+    assert dry["updated_count"] == 0
+    assert dry["planned_updates"] == []
+    assert dry["skipped_count"] >= 5
+    assert dry["skipped_duplicates"] == 1
+    assert len(dry["potential_duplicates"]) == 1
+    assert not (home / "people").exists()
+    assert not (home / "private" / "locks").exists()
+
+    # Apply directory import
+    res = import_people_source(
+        fmt="people-markdown",
+        source_path=src,
+        memory_home=home,
+        dry_run=False,
+    )
+    err = capsys.readouterr().err
+    assert res["format"] == "people-markdown"
+    assert res["dry_run"] is False
+    assert res["target_dir"] == str((home / "people").resolve())
+    assert res["imported_count"] == 3
+    assert len(res["imported_files"]) == 3
+    assert res["updated_count"] == 0
+    assert res["updated_files"] == []
+    assert res["skipped_count"] >= 5
+    assert res["skipped_unchanged"] == 0
+    assert res["skipped_duplicates"] == 1
+    assert res["changed_sources"] == []
+    assert res["skipped_secrets"] == 0
+    assert res["warning_count"] >= 5
+    assert "[WARN]" in err
+
+    people_dir = home / "people"
+    loaded = [load_person_card(people_dir, p) for p in sorted(people_dir.glob("*.md"))]
+    assert len(loaded) == 3
+    by_src = {c.frontmatter["imported_from"]: c for c in loaded}
+    assert set(by_src.keys()) == {
+        "01_person_a.md",
+        "sub/02_person_b.md",
+        "04_person_a_other_org.md",
+    }
+
+    card_a = by_src["01_person_a.md"]
+    assert card_a.id.startswith("p_")
+    assert card_a.file_path.name == f"{card_a.id}.md"
+    assert card_a.name == "示例人物甲"
+    assert card_a.org == "示例科技"
+    assert card_a.role == "技术负责人"
+    assert card_a.aliases == ("阿甲", "甲工", "DemoA")
+    assert card_a.disambiguation == "研发中心基础设施"
+    assert card_a.relationship == "核心合作方"
+    assert card_a.tags == ("架构", "基础设施")
+    assert card_a.status == "verified"
+    assert card_a.identity_verified_as_of == "2026-11-15"
+    assert card_a.visibility == "private"
+    assert card_a.frontmatter["imported_source_hash"] == compute_source_hash(
+        person_a_text
+    )
+    assert "2026-11-15 共同评审了核心架构方案。" in card_a.body
+
+    card_b = by_src["sub/02_person_b.md"]
+    assert card_b.name == "Demo Contact Beta"
+    assert card_b.org == "Beta Labs"
+    assert card_b.role == "Product Lead"
+    assert card_b.aliases == ("Beta", "小乙")
+    assert card_b.disambiguation is None
+    assert card_b.relationship is None
+    assert card_b.identity_verified_as_of is None
+    assert card_b.last_contact_at == "2026-12-10"
+    assert card_b.status == "unverified"
+    assert card_b.visibility == "shareable"
+    assert card_b.updated == "2026-12-01"
+    assert "Follow-up notes preserved intact." in card_b.body
+
+    card_a_other = by_src["04_person_a_other_org.md"]
+    assert card_a_other.name == "示例人物甲"
+    assert card_a_other.org == "星河创新"
+    assert card_a_other.disambiguation is not None
+    assert "星河创新" in card_a_other.disambiguation
+    assert res["potential_duplicates"] == [
+        {
+            "source": "04_person_a_other_org.md",
+            "name": "示例人物甲",
+            "org": "星河创新",
+            "existing_ids": [card_a.id],
+        }
+    ]
+
+    # Single-file people-markdown import uses source_path.name as source_key
+    single_md = tmp_path / "solo_contact.md"
+    single_md.write_text(
+        "# Solo Contact\n\n- org: Solo Inc\n- status: 停用\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    single_res = import_people_source(
+        fmt="people-markdown",
+        source_path=single_md,
+        memory_home=home,
+    )
+    assert single_res["imported_count"] == 1
+    solo_card = load_person_card(people_dir, people_dir / single_res["imported_files"][0])
+    assert solo_card.frontmatter["imported_from"] == "solo_contact.md"
+    assert solo_card.name == "Solo Contact"
+    assert solo_card.org == "Solo Inc"
+    assert solo_card.status == "inactive"
+
+
+def test_import_people_csv_utf8_sig_gb18030_unknown_cols_and_secrets(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from memdock.importers import import_people_source
+    from memdock.people import load_person_card
+
+    fake_token = "ghp_" + "D4" * 18
+    home = tmp_path / "memory_home"
+
+    # 1. UTF-8-SIG CSV with EN+ZH headers, empty name row, unknown columns, secret row
+    utf8_csv = tmp_path / "contacts_utf8.csv"
+    csv_text = (
+        "Name, 别名, Company, Role, 关系, Tags, Status, 核验日期, Notes, WeChat, Region\r\n"
+        "Demo Alice, 阿丽; AliceA, Acme Corp, Architect, Partner, \"core, arch\", verified, 2026-10-01, Met at summit., wx_demo_a, North\r\n"
+        "  , , EmptyOrg, , , , , , Should skip empty name, , \r\n"
+        f"Secret Person, , LeakOrg, Dev, , , , , token={fake_token}, , South\r\n"
+    )
+    utf8_csv.write_bytes(b"\xef\xbb\xbf" + csv_text.encode("utf-8"))
+
+    res = import_people_source(
+        fmt="people-csv",
+        source_path=utf8_csv,
+        memory_home=home,
+    )
+    err = capsys.readouterr().err
+    assert res["format"] == "people-csv"
+    assert res["imported_count"] == 1
+    assert res["skipped_secrets"] == 1
+    assert res["skipped_count"] == 2  # empty name + secret row
+    assert len(res["secret_findings"]) == 1
+    assert res["allowed_secret_files"] == []
+    assert fake_token not in err
+    assert fake_token not in str(res)
+
+    people_dir = home / "people"
+    alice_card = load_person_card(people_dir, people_dir / res["imported_files"][0])
+    assert alice_card.frontmatter["imported_from"] == "contacts_utf8.csv#row-1"
+    assert alice_card.name == "Demo Alice"
+    assert alice_card.aliases == ("阿丽", "AliceA")
+    assert alice_card.org == "Acme Corp"
+    assert alice_card.role == "Architect"
+    assert alice_card.relationship == "Partner"
+    assert alice_card.tags == ("core", "arch")
+    assert alice_card.status == "verified"
+    assert alice_card.identity_verified_as_of == "2026-10-01"
+    assert "Met at summit." in alice_card.body
+    assert "- **WeChat**: wx_demo_a" in alice_card.body
+    assert "- **Region**: North" in alice_card.body
+
+    # allow_secrets=True imports secret-bearing row with zero secret echo
+    allow_home = tmp_path / "memory_home_allow"
+    res_allow = import_people_source(
+        fmt="people-csv",
+        source_path=utf8_csv,
+        memory_home=allow_home,
+        allow_secrets=True,
+    )
+    err_allow = capsys.readouterr().err
+    assert res_allow["imported_count"] == 2
+    assert res_allow["skipped_secrets"] == 0
+    assert res_allow["allowed_secret_files"] == ["contacts_utf8.csv#row-3"]
+    assert fake_token not in err_allow
+    assert fake_token not in str(res_allow)
+
+    # 2. GB18030 Chinese CSV
+    gb_csv = tmp_path / "contacts_gb18030.csv"
+    gb_text = (
+        "姓名,称呼,所属组织,职务,关系,标签,状态,核验日期,最近联系,备注,地区\r\n"
+        "示例人物丙,丙哥、老丙,云帆科技,算法专家,客户,AI/模型,已确认,2026-12-05,2026-12-12,技术交流顺畅,华东\r\n"
+    )
+    gb_csv.write_bytes(gb_text.encode("gb18030"))
+
+    res_gb = import_people_source(
+        fmt="people-csv",
+        source_path=gb_csv,
+        memory_home=home,
+    )
+    assert res_gb["imported_count"] == 1
+    card_c = load_person_card(people_dir, people_dir / res_gb["imported_files"][0])
+    assert card_c.frontmatter["imported_from"] == "contacts_gb18030.csv#row-1"
+    assert card_c.name == "示例人物丙"
+    assert card_c.aliases == ("丙哥", "老丙")
+    assert card_c.org == "云帆科技"
+    assert card_c.role == "算法专家"
+    assert card_c.relationship == "客户"
+    assert card_c.tags == ("AI", "模型")
+    assert card_c.status == "verified"
+    assert card_c.identity_verified_as_of == "2026-12-05"
+    assert card_c.last_contact_at == "2026-12-12"
+    assert "技术交流顺畅" in card_c.body
+    assert "- **地区**: 华东" in card_c.body
+
+    # 3. Input validation & overlap guards
+    with pytest.raises(MemDockError) as exc_fmt:
+        import_people_source(
+            fmt="unknown-people-fmt",
+            source_path=utf8_csv,
+            memory_home=home,
+        )
+    assert exc_fmt.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    with pytest.raises(MemDockError) as exc_dir:
+        import_people_source(
+            fmt="people-csv",
+            source_path=tmp_path,
+            memory_home=home,
+        )
+    assert exc_dir.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    bad_bytes_csv = tmp_path / "corrupt.csv"
+    bad_bytes_csv.write_bytes(b"\xff\xff\xfe\xff")
+    with pytest.raises(MemDockError) as exc_decode:
+        import_people_source(
+            fmt="people-csv",
+            source_path=bad_bytes_csv,
+            memory_home=home,
+        )
+    assert exc_decode.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    with pytest.raises(MemDockError) as exc_overlap:
+        import_people_source(
+            fmt="people-markdown",
+            source_path=people_dir,
+            memory_home=home,
+        )
+    assert exc_overlap.value.code == ErrorCode.GUARD_FAILED.value
+
+
+def test_import_people_incremental_update_existing_backup_and_rollback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from memdock.importers import import_people_source
+    from memdock.people import load_person_card
+
+    src = tmp_path / "people_dir"
+    src.mkdir()
+    alpha_file = src / "alpha.md"
+    alpha_file.write_text(
+        "# Demo Alpha\n\n- org: Alpha Org\n- role: Engineer\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    home = tmp_path / "memory_home"
+    people_dir = home / "people"
+
+    # Initial import
+    first = import_people_source(
+        fmt="people-markdown",
+        source_path=src,
+        memory_home=home,
+    )
+    assert first["imported_count"] == 1
+    orig_card = load_person_card(people_dir, people_dir / first["imported_files"][0])
+    orig_id = orig_card.id
+    orig_bytes = orig_card.file_path.read_bytes()
+
+    # Re-import unchanged -> skipped_unchanged
+    second = import_people_source(
+        fmt="people-markdown",
+        source_path=src,
+        memory_home=home,
+    )
+    assert second["imported_count"] == 0
+    assert second["updated_count"] == 0
+    assert second["skipped_unchanged"] == 1
+    assert second["changed_sources"] == []
+    assert orig_card.file_path.read_bytes() == orig_bytes
+
+    # Modify source without update_existing -> changed_sources, disk untouched
+    alpha_v2 = "# Demo Alpha\n\n- org: Alpha Org\n- role: Principal Engineer\n"
+    alpha_file.write_text(alpha_v2, encoding="utf-8", newline="\n")
+
+    third = import_people_source(
+        fmt="people-markdown",
+        source_path=src,
+        memory_home=home,
+        update_existing=False,
+    )
+    assert third["imported_count"] == 0
+    assert third["updated_count"] == 0
+    assert third["changed_sources"] == ["alpha.md"]
+    assert orig_card.file_path.read_bytes() == orig_bytes
+    assert not (home / "private" / "backups").exists()
+
+    # Dry-run with update_existing=True previews update without mutating disk
+    dry_upd = import_people_source(
+        fmt="people-markdown",
+        source_path=src,
+        memory_home=home,
+        dry_run=True,
+        update_existing=True,
+    )
+    assert dry_upd["dry_run"] is True
+    assert dry_upd["updated_count"] == 1
+    assert dry_upd["planned_updates"] == [orig_card.rel_path]
+    assert orig_card.file_path.read_bytes() == orig_bytes
+    assert not (home / "private" / "backups").exists()
+
+    # Apply update_existing=True -> preserves original p_xxxx ID + writes backup
+    applied = import_people_source(
+        fmt="people-markdown",
+        source_path=src,
+        memory_home=home,
+        update_existing=True,
+    )
+    assert applied["updated_count"] == 1
+    assert applied["updated_files"] == [orig_card.rel_path]
+    assert applied["imported_count"] == 0
+
+    updated_card = load_person_card(people_dir, orig_card.file_path)
+    assert updated_card.id == orig_id
+    assert updated_card.role == "Principal Engineer"
+    assert updated_card.frontmatter["imported_source_hash"] == compute_source_hash(
+        alpha_v2
+    )
+
+    backups = list((home / "private" / "backups").glob(f"*_people_{orig_id}.md"))
+    assert len(backups) == 1
+    assert backups[0].read_bytes() == orig_bytes
+
+    # Mid-batch rollback: modify alpha again AND add beta, fail post-write verify
+    pre_rollback_bytes = orig_card.file_path.read_bytes()
+    alpha_file.write_text(
+        "# Demo Alpha\n\n- org: Alpha Org\n- role: Staff Engineer\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (src / "beta.md").write_text(
+        "# Demo Beta\n\n- org: Beta Org\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    real_load_person = importers.load_person_card
+    verify_calls = 0
+
+    def _flaky_load_person(pdir: Path, file_path: Path) -> Any:
+        nonlocal verify_calls
+        verify_calls += 1
+        if verify_calls >= 2:
+            raise MemDockError(
+                ErrorCode.GUARD_FAILED, "injected people post-write verify error"
+            )
+        return real_load_person(pdir, file_path)
+
+    monkeypatch.setattr(importers, "load_person_card", _flaky_load_person)
+
+    with pytest.raises(MemDockError) as exc_rb:
+        import_people_source(
+            fmt="people-markdown",
+            source_path=src,
+            memory_home=home,
+            update_existing=True,
+        )
+    assert exc_rb.value.code == ErrorCode.GUARD_FAILED.value
+
+    # Newly created beta card MUST be deleted, modified alpha card MUST be restored
+    remaining = sorted(p.name for p in people_dir.glob("*.md"))
+    assert remaining == [orig_card.file_path.name]
+    assert orig_card.file_path.read_bytes() == pre_rollback_bytes
+
+    # Also verify CSV incremental re-import & update_existing preserves ID and writes backup
+    monkeypatch.setattr(importers, "load_person_card", real_load_person)
+    csv_file = tmp_path / "team.csv"
+    csv_file.write_text(
+        "name,org,role,notes\r\nDemo CSV Person,CSV Corp,Analyst,Initial note\r\n",
+        encoding="utf-8",
+        newline="",
+    )
+    csv_first = import_people_source(
+        fmt="people-csv",
+        source_path=csv_file,
+        memory_home=home,
+    )
+    assert csv_first["imported_count"] == 1
+    csv_card = load_person_card(people_dir, people_dir / csv_first["imported_files"][0])
+    csv_orig_bytes = csv_card.file_path.read_bytes()
+
+    # Re-import with LF line endings -> identical canonical row hash -> skipped_unchanged
+    csv_file.write_text(
+        "name,org,role,notes\nDemo CSV Person,CSV Corp,Analyst,Initial note\n",
+        encoding="utf-8",
+        newline="",
+    )
+    csv_second = import_people_source(
+        fmt="people-csv",
+        source_path=csv_file,
+        memory_home=home,
+    )
+    assert csv_second["imported_count"] == 0
+    assert csv_second["skipped_unchanged"] == 1
+
+    # Modify row and update_existing=True
+    csv_file.write_text(
+        "name,org,role,notes\nDemo CSV Person,CSV Corp,Lead Analyst,Updated note\n",
+        encoding="utf-8",
+        newline="",
+    )
+    csv_upd = import_people_source(
+        fmt="people-csv",
+        source_path=csv_file,
+        memory_home=home,
+        update_existing=True,
+    )
+    assert csv_upd["updated_count"] == 1
+    csv_after = load_person_card(people_dir, csv_card.file_path)
+    assert csv_after.id == csv_card.id
+    assert csv_after.role == "Lead Analyst"
+    assert "Updated note" in csv_after.body
+    csv_backups = list((home / "private" / "backups").glob(f"*_people_{csv_card.id}.md"))
+    assert len(csv_backups) == 1
+    assert csv_backups[0].read_bytes() == csv_orig_bytes
+
+
