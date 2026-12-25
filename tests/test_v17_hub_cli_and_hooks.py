@@ -774,7 +774,33 @@ def test_memdock_hub_attach_multi_client_verify_and_rejects_unsupported_clients(
     ver_bad_hook = verify_bindings(mem_home)
     assert ver_bad_hook["aligned"] is False
     assert any("allow_read_only_server" in i["issue"] for i in ver_bad_hook["issues"])
+
+    # Tamper Antigravity hooks.json -> verify catches rogue extra --allow-read-only-server
+    ag_hooks_path.write_text(
+        ag_hooks_text.replace(
+            ' --allow-read-only-server \\"memory-hub-alpha_hub\\"',
+            ' --allow-read-only-server \\"memory-hub-alpha_hub\\" --allow-read-only-server \\"rogue_srv\\"',
+        ),
+        encoding="utf-8",
+    )
+    ver_rogue_hook = verify_bindings(mem_home)
+    assert ver_rogue_hook["aligned"] is False
+    assert any(i["issue"] == "hook_allow_read_only_server_mismatch" for i in ver_rogue_hook["issues"])
     ag_hooks_path.write_text(ag_hooks_text, encoding="utf-8")
+
+    # Tamper Antigravity hub mcp_config.json -> dangling trailing --allowed-spaces fails verify
+    ag_mcp_path = ag_dir / "mcp_config.json"
+    orig_ag_mcp_text = ag_mcp_path.read_text(encoding="utf-8")
+    tampered_ag_mcp = json.loads(orig_ag_mcp_text)
+    hub_args = tampered_ag_mcp["mcpServers"]["hub"]["args"]
+    as_idx = hub_args.index("--allowed-spaces")
+    del hub_args[as_idx : as_idx + 2]
+    hub_args.append("--allowed-spaces")
+    ag_mcp_path.write_text(json.dumps(tampered_ag_mcp, indent=2), encoding="utf-8")
+    ver_dangling_as = verify_bindings(mem_home)
+    assert ver_dangling_as["aligned"] is False
+    assert any(i["issue"] == "hub_allowed_spaces_mismatch" for i in ver_dangling_as["issues"])
+    ag_mcp_path.write_text(orig_ag_mcp_text, encoding="utf-8")
 
     # Tamper Codex memdock-hub args (remove --hub-read-only) -> verify catches drift
     orig_codex_text = codex_cfg_path.read_text(encoding="utf-8")

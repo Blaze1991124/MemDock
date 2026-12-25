@@ -394,7 +394,7 @@ def build_overview(
 
     digest_store = DigestStore(cfg)
     digest_cards = _scan_digests_with_warnings(cfg, digest_store, warnings)
-    latest_entry = digest_store.get_latest_active_entry()
+    latest_entry = digest_store.get_latest_active_entry() if digest_cards else None
     digest_summary = {
         "total": len(digest_cards),
         "latest_active": latest_entry.to_dict() if latest_entry is not None else None,
@@ -426,9 +426,21 @@ def _sanitize_catalog_text(value: Any) -> str:
 def write_catalog_md(memory_home: Path, report: dict[str, Any]) -> Path:
     """Atomically write `<MEMORY_HOME>/user/catalog.md` (UTF-8 no BOM) with full redaction."""
     mem_home = canonical_path(memory_home)
-    user_dir = assert_within_root(mem_home / "user", mem_home)
+    raw_user_dir = mem_home / "user"
+    if raw_user_dir.is_symlink() or _is_path_junction(raw_user_dir):
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Refusing to write catalog.md through a symlink or junction.",
+        )
+    user_dir = assert_within_root(raw_user_dir, mem_home)
     user_dir.mkdir(parents=True, exist_ok=True)
-    catalog_path = assert_within_root(user_dir / "catalog.md", mem_home)
+    raw_catalog = user_dir / "catalog.md"
+    if raw_catalog.is_symlink() or _is_path_junction(raw_catalog):
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Refusing to write catalog.md through a symlink or junction.",
+        )
+    catalog_path = assert_within_root(raw_catalog, mem_home)
 
     lines: list[str] = [
         "# MemDock Catalog",

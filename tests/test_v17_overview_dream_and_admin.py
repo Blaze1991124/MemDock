@@ -783,3 +783,73 @@ def test_admin_doctor_people_digest_and_trash_backup_recovery(
     )
     assert missing_space_code == 1
     assert "[ERROR]" in capsys.readouterr().err
+
+
+def test_write_catalog_md_rejects_symlink_and_protects_profile(tmp_path: Path) -> None:
+    from memdock.overview import build_overview, write_catalog_md
+
+    mem_home, _ws_alpha, _ws_beta = _setup_two_spaces(tmp_path)
+    user_dir = mem_home / "user"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    profile_path = user_dir / "profile.md"
+    profile_content = "---\nid: user_profile\ntitle: User Profile\n---\nKeep intact.\n"
+    profile_path.write_text(profile_content, encoding="utf-8")
+
+    catalog_link = user_dir / "catalog.md"
+    try:
+        catalog_link.symlink_to(profile_path)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Symlink creation unavailable on this platform: {exc}")
+
+    report = build_overview(mem_home)
+    with pytest.raises(MemDockError) as exc_info:
+        write_catalog_md(mem_home, report)
+    assert exc_info.value.code == ErrorCode.INVALID_ARGUMENT
+    assert profile_path.read_text(encoding="utf-8") == profile_content
+
+
+def test_build_overview_handles_out_of_root_digest_dir_gracefully(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from memdock.overview import build_overview
+
+    mem_home, _ws_alpha, _ws_beta = _setup_two_spaces(tmp_path)
+    outside_digest = tmp_path / "OutsideDigest"
+    outside_digest.mkdir()
+    (outside_digest / "d_11111111.md").write_text(
+        "---\nid: d_11111111\ntitle: Outside\ndigest_kind: active\nupdated: 2026-12-24\n---\nOut.\n",
+        encoding="utf-8",
+    )
+
+    user_dir = mem_home / "user"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    digest_dir = user_dir / "digest"
+
+    symlink_created = False
+    try:
+        digest_dir.symlink_to(outside_digest, target_is_directory=True)
+        symlink_created = True
+    except (OSError, NotImplementedError):
+        # Fallback if OS disallows directory symlinks: simulate out-of-root assert_within_root failure
+        digest_dir.mkdir(parents=True, exist_ok=True)
+        import memdock.digest as digest_mod
+        import memdock.overview as overview_mod
+
+        orig_assert = overview_mod.assert_within_root
+
+        def _fake_assert(target: Path, allowed_root: Path, *, allow_private: bool = False) -> Path:
+            if target.name == "digest":
+                raise MemDockError(ErrorCode.NOT_FOUND, "Resource not found.")
+            return orig_assert(target, allowed_root, allow_private=allow_private)
+
+        monkeypatch.setattr(overview_mod, "assert_within_root", _fake_assert)
+        monkeypatch.setattr(digest_mod, "assert_within_root", _fake_assert)
+
+    report = build_overview(mem_home)
+    assert report["digest"]["total"] == 0
+    assert report["digest"]["latest_active"] is None
+    assert any("digest" in w.lower() for w in report["warnings"])
+    if symlink_created:
+        assert digest_dir.is_symlink()
+

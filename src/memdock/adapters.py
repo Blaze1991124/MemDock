@@ -1500,9 +1500,12 @@ def _check_hub_server_args(
         if str(x).strip()
     ] or ["*"]
     has_as, raw_as = _arg_value(srv_args, "--allowed-spaces")
-    actual_allowed = _normalize_csv_tokens(raw_as if has_as else None, default=["*"])
-    if actual_allowed != expected_allowed:
+    if has_as and (raw_as is None or not raw_as.strip()):
         issues.append("hub_allowed_spaces_mismatch")
+    else:
+        actual_allowed = _normalize_csv_tokens(raw_as if has_as else None, default=["*"])
+        if actual_allowed != expected_allowed:
+            issues.append("hub_allowed_spaces_mismatch")
 
     expected_exclude = [
         str(x).strip()
@@ -1510,9 +1513,12 @@ def _check_hub_server_args(
         if str(x).strip()
     ]
     has_ex, raw_ex = _arg_value(srv_args, "--exclude-spaces")
-    actual_exclude = _normalize_csv_tokens(raw_ex if has_ex else None, default=[])
-    if actual_exclude != expected_exclude:
+    if has_ex and (raw_ex is None or not raw_ex.strip()):
         issues.append("hub_exclude_spaces_mismatch")
+    else:
+        actual_exclude = _normalize_csv_tokens(raw_ex if has_ex else None, default=[])
+        if actual_exclude != expected_exclude:
+            issues.append("hub_exclude_spaces_mismatch")
 
     return issues
 
@@ -1609,7 +1615,6 @@ def verify_client_alignment(
 
         mcp_write_policy: str | None = None
         servers = m_json.get("mcpServers", {})
-        expected_keys = [slug, "hub"] if eff_attached_hub is not None else [slug]
         keys_match = (
             isinstance(servers, dict)
             and (
@@ -1678,7 +1683,7 @@ def verify_client_alignment(
                 ro_servers = _arg_values(tokens, "--allow-read-only-server")
                 if eff_attached_hub is not None:
                     expected_ro_srv = f"{expected_plugin}_hub"
-                    if expected_ro_srv not in ro_servers:
+                    if ro_servers != [expected_ro_srv]:
                         issues.append("hook_allow_read_only_server_mismatch")
                 elif ro_servers:
                     issues.append("hook_unexpected_allow_read_only_server")
@@ -1694,7 +1699,6 @@ def verify_client_alignment(
         if not (plugin_dir / "rules" / "AGENTS.md").is_file():
             issues.append("missing_rules_file")
 
-        _ = expected_keys
         return issues
 
     if client == "codex":
