@@ -477,9 +477,13 @@ def test_allowed_extra_fields_and_forbidden_system_fields(
         "updated",
         "approved",
         "scope",
+        "related_cards",
+        "imported_from",
+        "imported_source_hash",
     }
     assert FORBIDDEN_SYSTEM_FIELDS == expected_forbidden
     assert "profile_hint" in CORE_WRITABLE_FIELDS
+    assert "people" in CORE_WRITABLE_FIELDS
 
     for field in sorted(FORBIDDEN_SYSTEM_FIELDS):
         with pytest.raises(MemDockError) as exc:
@@ -1170,5 +1174,306 @@ def test_delete_and_rollback_handle_cross_device_exdev_and_winerror17(
     trash_files = list((sandbox_home.private_dir / "trash").glob("*.md"))
     assert len(trash_files) == 1
     assert trash_files[0].read_bytes() == orig_bytes
+
+
+def test_people_field_validation_and_incremental_resolution(
+    sandbox_home: SandboxEnv,
+) -> None:
+    from memdock.config import PeopleConfig
+    from memdock.people import PeopleStore
+
+    _enable_writes(sandbox_home)
+    cfg = load_config(sandbox_home.memory_home)
+    people_cfg = HubConfig(
+        memory_home=cfg.memory_home,
+        read_only=cfg.read_only,
+        profile=cfg.profile,
+        people=PeopleConfig(read_only=False),
+        digest=cfg.digest,
+        bindings=cfg.bindings,
+    )
+    people_store = PeopleStore(people_cfg, host_approval_verified=True)
+    p1 = people_store.write_person(
+        "create",
+        changes={"name": "Alice Zhang", "org": "Acme"},
+        summary="create alice",
+        evidence="test",
+    )
+    p2 = people_store.write_person(
+        "create",
+        changes={"name": "Bob Li", "org": "Beta"},
+        summary="create bob",
+        evidence="test",
+    )
+    p3 = people_store.write_person(
+        "create",
+        changes={"name": "Carol Wang", "org": "Gamma"},
+        summary="create carol",
+        evidence="test",
+    )
+    pid1, pid2, pid3 = p1["id"], p2["id"], p3["id"]
+
+    writer, index = _make_writer(sandbox_home)
+
+    # 1. people_access="none" rejects explicit people on create and update
+    with pytest.raises(MemDockError) as exc_create_none:
+        writer.write_card(
+            "work",
+            "create",
+            layer="L0",
+            changes={"title": "Blocked People Create", "people": [pid1]},
+            summary="create with people when disabled",
+            evidence="test",
+        )
+    assert exc_create_none.value.code == ErrorCode.INVALID_ARGUMENT.value
+    assert "people_access='none'" in exc_create_none.value.message
+
+    # Pre-existing card with people on disk can still be updated in body/title when people_access="none"
+    existing_path = sandbox_home.write_card(
+        "work",
+        "L0/m_prepeople.md",
+        {
+            "id": "m_prepeople",
+            "title": "Pre-existing People Card",
+            "layer": "L0",
+            "lifecycle": "active",
+            "people": [pid1],
+            "updated": "2026-04-01",
+        },
+        "Original body.\n",
+    )
+    pre_ver = compute_version(existing_path.read_bytes())
+
+    with pytest.raises(MemDockError) as exc_upd_none:
+        writer.write_card(
+            "work",
+            "update",
+            card_id="m_prepeople",
+            base_version=pre_ver,
+            changes={"people": [pid1, pid2]},
+            summary="update people when disabled",
+            evidence="test",
+            people_access="none",
+        )
+    assert exc_upd_none.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    upd_body_none = writer.write_card(
+        "work",
+        "update",
+        card_id="m_prepeople",
+        base_version=pre_ver,
+        changes={"body": "Updated body while people_access is none.\n"},
+        summary="update body without touching people",
+        evidence="test",
+        people_access="none",
+    )
+    assert upd_body_none["status"] == "updated"
+    reloaded = index.resolve("work", "m_prepeople")
+    assert reloaded is not None
+    assert reloaded.frontmatter["people"] == [pid1]
+
+    # 2. Invalid people payloads rejected with INVALID_ARGUMENT
+    for bad_people in (
+        pid1,
+        None,
+        123,
+        [123],
+        [""],
+        ["m_12345678"],
+        ["p_UPPERCASE"],
+        ["p_not_hex!"],
+    ):
+        with pytest.raises(MemDockError) as exc_bad:
+            writer.write_card(
+                "work",
+                "create",
+                layer="L0",
+                changes={"title": "Bad People Shape", "people": bad_people},
+                summary="bad people format",
+                evidence="test",
+                people_access="read_write",
+            )
+        assert exc_bad.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    # 3. people_access="read_only" and "read_write" accept existing p_xxxx (deduplicated) and reject missing
+    created_ro = writer.write_card(
+        "work",
+        "create",
+        layer="L0",
+        changes={
+            "title": "Read-Only People Ref",
+            "people": [pid2, pid1, pid2],
+            "body": "Discussed architecture.",
+        },
+        summary="create card referencing people under read_only",
+        evidence="test",
+        people_access="read_only",
+    )
+    card_ro = index.resolve("work", created_ro["id"])
+    assert card_ro is not None
+    assert card_ro.frontmatter["people"] == [pid2, pid1]
+
+    with pytest.raises(MemDockError) as exc_missing:
+        writer.write_card(
+            "work",
+            "create",
+            layer="L0",
+            changes={"title": "Missing Person Ref", "people": [pid1, "p_deadbeef"]},
+            summary="create with missing person",
+            evidence="test",
+            people_access="read_write",
+        )
+    assert exc_missing.value.code == ErrorCode.INVALID_ARGUMENT.value
+    assert "p_deadbeef" in exc_missing.value.message
+
+    # 4. Stale deleted-person tolerance: soft-delete pid1, then update body, add pid3, remove pid1, or clear []
+    del_res = people_store.write_person(
+        "delete",
+        person_id=pid1,
+        base_version=p1["version"],
+        summary="soft-delete alice",
+        evidence="test",
+    )
+    assert del_res["status"] == "deleted"
+
+    # Body update without touching people succeeds
+    upd_after_del = writer.write_card(
+        "work",
+        "update",
+        card_id=created_ro["id"],
+        base_version=created_ro["version"],
+        changes={"body": "Updated body after Alice was deleted.\n"},
+        summary="update body with stale person ref",
+        evidence="test",
+        people_access="read_write",
+    )
+    assert upd_after_del["status"] == "updated"
+
+    # Keeping stale pid1 while adding existing pid3 succeeds; adding non-existent p_deadbeef fails
+    with pytest.raises(MemDockError) as exc_add_missing:
+        writer.write_card(
+            "work",
+            "update",
+            card_id=created_ro["id"],
+            base_version=upd_after_del["version"],
+            changes={"people": [pid2, pid1, "p_deadbeef"]},
+            summary="add missing person",
+            evidence="test",
+            people_access="read_write",
+        )
+    assert exc_add_missing.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    upd_add_p3 = writer.write_card(
+        "work",
+        "update",
+        card_id=created_ro["id"],
+        base_version=upd_after_del["version"],
+        changes={"people": [pid2, pid1, pid3, pid1]},
+        summary="add carol while keeping stale alice",
+        evidence="test",
+        people_access="read_write",
+    )
+    assert upd_add_p3["status"] == "updated"
+    card_with_p3 = index.resolve("work", created_ro["id"])
+    assert card_with_p3 is not None
+    assert card_with_p3.frontmatter["people"] == [pid2, pid1, pid3]
+
+    # Removing stale pid1 succeeds
+    upd_remove_stale = writer.write_card(
+        "work",
+        "update",
+        card_id=created_ro["id"],
+        base_version=upd_add_p3["version"],
+        changes={"people": [pid2, pid3]},
+        summary="remove stale alice",
+        evidence="test",
+        people_access="read_only",
+    )
+    assert upd_remove_stale["status"] == "updated"
+    card_no_stale = index.resolve("work", created_ro["id"])
+    assert card_no_stale is not None
+    assert card_no_stale.frontmatter["people"] == [pid2, pid3]
+
+    # Empty list [] clears people
+    upd_clear = writer.write_card(
+        "work",
+        "update",
+        card_id=created_ro["id"],
+        base_version=upd_remove_stale["version"],
+        changes={"people": []},
+        summary="clear people",
+        evidence="test",
+        people_access="read_write",
+    )
+    assert upd_clear["status"] == "updated"
+    card_cleared = index.resolve("work", created_ro["id"])
+    assert card_cleared is not None
+    assert card_cleared.frontmatter["people"] == []
+
+
+def test_provenance_and_related_cards_forbidden_but_preserved_on_disk(
+    sandbox_home: SandboxEnv,
+) -> None:
+    _enable_writes(sandbox_home)
+    writer, index = _make_writer(sandbox_home)
+
+    # Seed an imported card with provenance fields on disk
+    imported_path = sandbox_home.write_card(
+        "work",
+        "L1/m_imp0001.md",
+        {
+            "id": "m_imp0001",
+            "title": "Imported Note",
+            "layer": "L1",
+            "validity": "current",
+            "imported_from": "notes/arch.md",
+            "imported_source_hash": "0123456789abcdef",
+            "updated": "2026-04-01",
+        },
+        "Initial imported content.\n",
+    )
+    orig_ver = compute_version(imported_path.read_bytes())
+
+    # Attempting to write related_cards, imported_from, or imported_source_hash fails on create & update
+    for protected_field in ("related_cards", "imported_from", "imported_source_hash"):
+        with pytest.raises(MemDockError) as exc_create:
+            writer.write_card(
+                "work",
+                "create",
+                layer="L1",
+                changes={"title": "Tamper Create", protected_field: "spoofed"},
+                summary=f"tamper create {protected_field}",
+                evidence="test",
+            )
+        assert exc_create.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+        with pytest.raises(MemDockError) as exc_update:
+            writer.write_card(
+                "work",
+                "update",
+                card_id="m_imp0001",
+                base_version=orig_ver,
+                changes={protected_field: "spoofed"},
+                summary=f"tamper update {protected_field}",
+                evidence="test",
+            )
+        assert exc_update.value.code == ErrorCode.INVALID_ARGUMENT.value
+
+    # Normal body update preserves existing on-disk provenance fields untouched
+    updated = writer.write_card(
+        "work",
+        "update",
+        card_id="m_imp0001",
+        base_version=orig_ver,
+        changes={"body": "Refined imported content.\n"},
+        summary="update imported card body",
+        evidence="test",
+    )
+    assert updated["status"] == "updated"
+    card = index.resolve("work", "m_imp0001")
+    assert card is not None
+    assert card.frontmatter["imported_from"] == "notes/arch.md"
+    assert card.frontmatter["imported_source_hash"] == "0123456789abcdef"
+
 
 

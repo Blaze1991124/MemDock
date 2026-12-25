@@ -20,10 +20,11 @@ from memdock.cards import (
     L0_CLOSED_LIFECYCLES,
     L0_VALID_LIFECYCLES,
     L1_VALID_VALIDITY,
+    PERSON_ID_RE,
     VALID_VISIBILITIES,
     scan_space_cards,
 )
-from memdock.config import HubConfig, SpaceBinding, canonical_key
+from memdock.config import VALID_PEOPLE_ACCESS, HubConfig, SpaceBinding, canonical_key
 from memdock.errors import ErrorCode, MemDockError
 from memdock.frontmatter import (
     compute_version,
@@ -46,6 +47,7 @@ CORE_WRITABLE_FIELDS: frozenset[str] = frozenset(
         "profile_hint",
         "parent_id",
         "visibility",
+        "people",
         "body",
         "replace",
     }
@@ -62,6 +64,9 @@ FORBIDDEN_SYSTEM_FIELDS: frozenset[str] = frozenset(
         "updated",
         "approved",
         "scope",
+        "related_cards",
+        "imported_from",
+        "imported_source_hash",
     }
 )
 
@@ -454,9 +459,51 @@ def _validate_and_normalize_visibility(value: Any) -> str:
     return normalized
 
 
+def _validate_people_list(value: Any) -> list[str]:
+    """Validate and deduplicate a list of person IDs matching ^p_[a-f0-9]+$."""
+    if not isinstance(value, list):
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "people must be a list of person IDs matching '^p_[a-f0-9]+$'.",
+        )
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, str):
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                "people must be a list of person IDs matching '^p_[a-f0-9]+$'.",
+            )
+        cleaned = item.strip()
+        if not PERSON_ID_RE.fullmatch(cleaned):
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                f"Invalid person ID '{item}' in people; expected '^p_[a-f0-9]+$'.",
+            )
+        if cleaned not in seen:
+            seen.add(cleaned)
+            normalized.append(cleaned)
+    return normalized
+
+
+def _extract_existing_people(frontmatter: dict[str, Any]) -> set[str]:
+    """Extract existing person IDs from a card's frontmatter without failing on stale values."""
+    raw = frontmatter.get("people")
+    existing: set[str] = set()
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                existing.add(item.strip())
+    elif isinstance(raw, str) and raw.strip():
+        existing.add(raw.strip())
+    return existing
+
+
 def _validate_changes_keys(
     changes: dict[str, Any] | None,
     binding: SpaceBinding,
+    *,
+    people_access: str = "none",
 ) -> None:
     if changes is None:
         return
@@ -482,6 +529,13 @@ def _validate_changes_keys(
             )
     if "visibility" in changes:
         _validate_and_normalize_visibility(changes["visibility"])
+    if "people" in changes:
+        if people_access == "none":
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                "People access is disabled for this workspace (people_access='none').",
+            )
+        _validate_people_list(changes["people"])
     if "lifecycle" in changes and changes["lifecycle"] is not None:
         raw_lc = changes["lifecycle"]
         if not isinstance(raw_lc, str) or raw_lc.strip().lower() not in L0_VALID_LIFECYCLES:
@@ -567,6 +621,25 @@ class MemoryWriter:
             candidate = f"m_{secrets.token_hex(4)}"
         return candidate
 
+    def _validate_newly_added_people(
+        self,
+        normalized_people: list[str],
+        existing_people: set[str],
+    ) -> None:
+        newly_added = [pid for pid in normalized_people if pid not in existing_people]
+        if not newly_added:
+            return
+        # Lazy import avoids top-level circular dependency with people.py.
+        from memdock.people import PeopleStore
+
+        people_store = PeopleStore(self.config)
+        for pid in newly_added:
+            if people_store.resolve(pid) is None:
+                raise MemDockError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    f"Referenced person not found: '{pid}'.",
+                )
+
     def write_card(
         self,
         space_id: str,
@@ -578,12 +651,18 @@ class MemoryWriter:
         changes: dict[str, Any] | None = None,
         summary: str = "",
         evidence: str = "",
+        people_access: str = "none",
     ) -> dict[str, Any]:
         """Create, update, or soft-delete (trash) a card inside the bound space."""
         if action not in _VALID_ACTIONS:
             raise MemDockError(
                 ErrorCode.INVALID_ARGUMENT,
                 "action must be one of create, update, or delete.",
+            )
+        if people_access not in VALID_PEOPLE_ACCESS:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                f"Invalid people_access: {people_access!r}.",
             )
         _require_non_empty_str(summary, "summary")
         _require_non_empty_str(evidence, "evidence")
@@ -606,7 +685,7 @@ class MemoryWriter:
 
         with FileLock(lock_path, timeout_seconds=self.lock_timeout_seconds):
             assert_not_frozen(self.config.memory_home)
-            _validate_changes_keys(changes, binding)
+            _validate_changes_keys(changes, binding, people_access=people_access)
 
             if action == "create":
                 return self._handle_create(binding, space_root, layer, card_id, base_version, changes)
@@ -639,6 +718,11 @@ class MemoryWriter:
                 "create requires changes mapping without 'replace'.",
             )
         title = _require_non_empty_str(changes.get("title"), "title")
+
+        normalized_people: list[str] | None = None
+        if "people" in changes:
+            normalized_people = _validate_people_list(changes["people"])
+            self._validate_newly_added_people(normalized_people, set())
 
         raw_body = changes.get("body", "")
         if raw_body is None:
@@ -679,6 +763,8 @@ class MemoryWriter:
                 continue
             if key == "visibility":
                 frontmatter[key] = _validate_and_normalize_visibility(value)
+            elif key == "people":
+                frontmatter[key] = normalized_people
             else:
                 frontmatter[key] = value
 
@@ -741,6 +827,12 @@ class MemoryWriter:
         orig_text = orig_bytes.decode("utf-8")
         parsed = parse_document(orig_text)
 
+        normalized_people: list[str] | None = None
+        if "people" in changes:
+            normalized_people = _validate_people_list(changes["people"])
+            existing_people = _extract_existing_people(parsed.frontmatter)
+            self._validate_newly_added_people(normalized_people, existing_people)
+
         new_body: str | None = None
         if "body" in changes:
             raw_body = changes["body"]
@@ -782,6 +874,8 @@ class MemoryWriter:
                 meta_updates[key] = _require_non_empty_str(value, "title")
             elif key == "visibility":
                 meta_updates[key] = _validate_and_normalize_visibility(value)
+            elif key == "people":
+                meta_updates[key] = normalized_people
             else:
                 meta_updates[key] = value
 
