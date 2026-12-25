@@ -18,6 +18,10 @@ VALID_STORAGE_MODES: frozenset[str] = frozenset({"external", "in_repo"})
 VALID_CLIENTS: frozenset[str] = frozenset(
     {"antigravity", "codex", "claude-desktop", "claude-code", "cursor", "generic"}
 )
+VALID_PEOPLE_ACCESS: frozenset[str] = frozenset({"none", "read_only", "read_write"})
+RESERVED_NEW_SPACE_IDS: frozenset[str] = frozenset(
+    {"private", "people", "digest", "profile"}
+)
 
 
 def resolve_memory_home(cli_value: Path | str | None = None) -> Path:
@@ -61,7 +65,7 @@ def _space_settings_signature(
     str | None,
     str,
 ]:
-    # Explicitly exclude `client` and `clients` so a shared external space can be used by different clients.
+    # Explicitly exclude per-workspace client/hub/people_access fields so shared external spaces stay compatible.
     return (
         binding.read_only,
         binding.allowed_extra_fields,
@@ -138,6 +142,10 @@ class SpaceBinding:
     preset: str = "general"
     client: str = "antigravity"
     clients: tuple[str, ...] = ()
+    people_access: str = "none"
+    hub_clients: tuple[str, ...] = ()
+    hub_allowed_spaces: tuple[str, ...] | None = None
+    hub_exclude_spaces: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.clients:
@@ -152,6 +160,21 @@ class ProfileConfig:
 
 
 @dataclass(frozen=True)
+class PeopleConfig:
+    """Configuration for the external people relationship store."""
+
+    read_only: bool = True
+    allowed_extra_fields: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class DigestConfig:
+    """Configuration for the external global digest store."""
+
+    read_only: bool = True
+
+
+@dataclass(frozen=True)
 class HubConfig:
     """Loaded Memory Hub configuration."""
 
@@ -159,6 +182,8 @@ class HubConfig:
     read_only: bool
     profile: ProfileConfig
     bindings: tuple[SpaceBinding, ...]
+    people: PeopleConfig = PeopleConfig()
+    digest: DigestConfig = DigestConfig()
 
     def resolve_workspace(self, workspace_path: Path) -> SpaceBinding:
         """Match a workspace path exactly by canonical key or raise SPACE_UNBOUND."""
@@ -201,6 +226,18 @@ class HubConfig:
     def is_profile_writable(self) -> bool:
         """Double-gate check: global and profile must both disable read_only."""
         return (not self.read_only) and (not self.profile.read_only)
+
+    def is_people_writable(self) -> bool:
+        """Double-gate check: global and people store must both disable read_only."""
+        return (not self.read_only) and (not self.people.read_only)
+
+    def is_digest_writable(self) -> bool:
+        """Double-gate check: global and digest store must both disable read_only."""
+        return (not self.read_only) and (not self.digest.read_only)
+
+    def list_space_ids(self) -> list[str]:
+        """Return unique configured space_ids in declaration order."""
+        return list(dict.fromkeys(binding.space_id for binding in self.bindings))
 
     def resolve_space_root(self, space_id: str) -> Path:
         """Resolve the canonical root directory for a configured space_id."""
@@ -386,6 +423,65 @@ def _parse_binding(raw: Any) -> SpaceBinding:
             "Configuration field 'bindings.guard_timeout_seconds' must be a positive integer.",
         )
 
+    raw_people_access = raw.get("people_access", "none")
+    if (
+        not isinstance(raw_people_access, str)
+        or raw_people_access not in VALID_PEOPLE_ACCESS
+    ):
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            f"Configuration field 'bindings.people_access' must be one of: {', '.join(sorted(VALID_PEOPLE_ACCESS))}.",
+        )
+    people_access = raw_people_access
+
+    hub_clients: tuple[str, ...] = ()
+    if "hub_clients" in raw:
+        parsed_hub_clients = _parse_string_tuple(
+            raw["hub_clients"], "bindings.hub_clients", allow_empty=True
+        )
+        deduped_hub_clients: list[str] = []
+        for item in parsed_hub_clients:
+            if item not in VALID_CLIENTS:
+                raise MemDockError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    f"Configuration field 'bindings.hub_clients' entries must be one of: {', '.join(sorted(VALID_CLIENTS))}.",
+                )
+            if item not in deduped_hub_clients:
+                deduped_hub_clients.append(item)
+        hub_clients = tuple(deduped_hub_clients)
+
+    hub_allowed_spaces: tuple[str, ...] | None = None
+    if "hub_allowed_spaces" in raw:
+        parsed_allowed = _parse_string_tuple(
+            raw["hub_allowed_spaces"],
+            "bindings.hub_allowed_spaces",
+            allow_empty=False,
+        )
+        deduped_allowed: list[str] = []
+        for item in parsed_allowed:
+            if item != "*" and not _SPACE_ID_RE.fullmatch(item):
+                raise MemDockError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "Configuration field 'bindings.hub_allowed_spaces' entries must be '*' or valid space_id.",
+                )
+            if item not in deduped_allowed:
+                deduped_allowed.append(item)
+        if "*" in deduped_allowed and len(deduped_allowed) > 1:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                "Configuration field 'bindings.hub_allowed_spaces' cannot combine '*' with explicit space_ids.",
+            )
+        hub_allowed_spaces = tuple(deduped_allowed)
+
+    hub_exclude_spaces: tuple[str, ...] = ()
+    if "hub_exclude_spaces" in raw:
+        parsed_exclude = _parse_string_tuple(
+            raw["hub_exclude_spaces"],
+            "bindings.hub_exclude_spaces",
+            allow_empty=True,
+        )
+        hub_exclude_spaces = tuple(dict.fromkeys(parsed_exclude))
+
     return SpaceBinding(
         workspace=canonical_path(Path(raw_workspace)),
         space_id=space_id,
@@ -398,6 +494,10 @@ def _parse_binding(raw: Any) -> SpaceBinding:
         preset=preset,
         client=client,
         clients=clients,
+        people_access=people_access,
+        hub_clients=hub_clients,
+        hub_allowed_spaces=hub_allowed_spaces,
+        hub_exclude_spaces=hub_exclude_spaces,
     )
 
 
@@ -432,6 +532,33 @@ def load_config(memory_home: Path) -> HubConfig:
         raw_profile.get("read_only", True), "profile.read_only"
     )
 
+    raw_people = data.get("people", {})
+    if not isinstance(raw_people, dict):
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Configuration section [people] must be a table.",
+        )
+    people_read_only = _require_bool(
+        raw_people.get("read_only", True), "people.read_only"
+    )
+    people_extra_fields: tuple[str, ...] = ()
+    if "allowed_extra_fields" in raw_people:
+        people_extra_fields = _parse_string_tuple(
+            raw_people["allowed_extra_fields"],
+            "people.allowed_extra_fields",
+            allow_empty=True,
+        )
+
+    raw_digest = data.get("digest", {})
+    if not isinstance(raw_digest, dict):
+        raise MemDockError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Configuration section [digest] must be a table.",
+        )
+    digest_read_only = _require_bool(
+        raw_digest.get("read_only", True), "digest.read_only"
+    )
+
     raw_bindings = data.get("bindings", [])
     if not isinstance(raw_bindings, list):
         raise MemDockError(
@@ -456,6 +583,7 @@ def load_config(memory_home: Path) -> HubConfig:
     space_root_keys: dict[str, str] = {}
     private_key = canonical_key(home / "private")
     user_key = canonical_key(home / "user")
+    people_key = canonical_key(home / "people")
 
     for entry in raw_bindings:
         binding = _parse_binding(entry)
@@ -490,10 +618,14 @@ def load_config(memory_home: Path) -> HubConfig:
         space_root = _resolve_binding_space_root(home, binding)
         sr_key = canonical_key(space_root)
         if binding.storage_mode == "in_repo":
-            if _paths_overlap(sr_key, private_key) or _paths_overlap(sr_key, user_key):
+            if (
+                _paths_overlap(sr_key, private_key)
+                or _paths_overlap(sr_key, user_key)
+                or _paths_overlap(sr_key, people_key)
+            ):
                 raise MemDockError(
                     ErrorCode.SPACE_UNBOUND,
-                    "in_repo space_root cannot overlap memory_home private or user directories.",
+                    "in_repo space_root cannot overlap memory_home private, user, or people directories.",
                 )
 
         if binding.space_id not in space_root_keys:
@@ -512,4 +644,9 @@ def load_config(memory_home: Path) -> HubConfig:
         read_only=global_read_only,
         profile=ProfileConfig(read_only=profile_read_only),
         bindings=tuple(bindings),
+        people=PeopleConfig(
+            read_only=people_read_only,
+            allowed_extra_fields=people_extra_fields,
+        ),
+        digest=DigestConfig(read_only=digest_read_only),
     )
