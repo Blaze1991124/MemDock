@@ -10,11 +10,19 @@ import pytest
 
 from memdock.cards import PERSON_ID_RE, extract_people_refs
 from memdock.config import (
+    DigestConfig,
     HubConfig,
     PeopleConfig,
     ProfileConfig,
     SpaceBinding,
     canonical_path,
+)
+from memdock.digest import (
+    DIGEST_ID_RE,
+    VALID_DIGEST_KINDS,
+    DigestCard,
+    DigestStore,
+    load_digest_card,
 )
 from memdock.errors import ErrorCode, MemDockError
 from memdock.frontmatter import render_new_card
@@ -35,6 +43,7 @@ def _make_config(
     spaces: tuple[str, ...] = ("work", "secret"),
     global_read_only: bool = False,
     people_read_only: bool = False,
+    digest_read_only: bool = False,
     allowed_extra_fields: tuple[str, ...] = (),
 ) -> HubConfig:
     home = canonical_path(tmp_path / "memory_home")
@@ -55,6 +64,7 @@ def _make_config(
             read_only=people_read_only,
             allowed_extra_fields=allowed_extra_fields,
         ),
+        digest=DigestConfig(read_only=digest_read_only),
     )
 
 
@@ -812,3 +822,548 @@ def test_corrupt_single_file_tolerance_in_people_and_backlinks(
     )
     assert res_no_idx["related_cards_total"] == 1
     assert [c["id"] for c in res_no_idx["related_cards"]] == ["m_good0001"]
+
+
+# ---------------------------------------------------------------------------
+# DigestStore (Task 3)
+# ---------------------------------------------------------------------------
+
+
+def _write_raw_digest(
+    memory_home: Path,
+    digest_id: str,
+    *,
+    title: str,
+    digest_kind: str = "active",
+    period: str | None = None,
+    covered_spaces: list[str] | None = None,
+    business_fact_as_of: str | None = None,
+    visibility: str = "private",
+    tags: list[str] | None = None,
+    updated: str = "2026-12-20",
+    body: str = "",
+) -> Path:
+    fm: dict[str, object] = {
+        "id": digest_id,
+        "title": title,
+        "digest_kind": digest_kind,
+        "visibility": visibility,
+        "updated": updated,
+    }
+    if period is not None:
+        fm["period"] = period
+    if covered_spaces is not None:
+        fm["covered_spaces"] = covered_spaces
+    if business_fact_as_of is not None:
+        fm["business_fact_as_of"] = business_fact_as_of
+    if tags is not None:
+        fm["tags"] = tags
+    target = memory_home / "user" / "digest" / f"{digest_id}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(render_new_card(fm, body), encoding="utf-8", newline="\n")
+    return target
+
+
+def test_digest_crud_lifecycle_and_trash_metadata(tmp_path: Path) -> None:
+    assert VALID_DIGEST_KINDS == frozenset({"active", "periodic"})
+    cfg = _make_config(tmp_path)
+    store = DigestStore(cfg, host_approval_verified=True)
+
+    # Create
+    created = store.write_digest(
+        "create",
+        changes={
+            "title": "Global Active Overview",
+            "covered_spaces": ["work", "personal"],
+            "business_fact_as_of": "2026-12-25",
+            "tags": ["weekly", "hub"],
+            "body": "# Priorities\nShip V1.7 M1 digest store.\n",
+        },
+        summary="Create initial global active digest",
+        evidence="Consolidated active priorities across spaces.",
+    )
+    assert created["status"] == "created"
+    assert created["layer"] == "digest"
+    did = created["id"]
+    assert DIGEST_ID_RE.fullmatch(did)
+
+    dfile = cfg.memory_home / "user" / "digest" / f"{did}.md"
+    assert dfile.is_file()
+    raw = dfile.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")
+
+    loaded = load_digest_card(cfg.memory_home / "user" / "digest", dfile)
+    assert isinstance(loaded, DigestCard)
+    assert loaded.id == did
+    assert loaded.title == "Global Active Overview"
+    assert loaded.digest_kind == "active"
+    assert loaded.visibility == "private"
+    assert loaded.covered_spaces == ("work", "personal")
+    assert loaded.business_fact_as_of == "2026-12-25"
+    assert loaded.tags == ("weekly", "hub")
+
+    # Update via replace + metadata change
+    updated = store.write_digest(
+        "update",
+        digest_id=did,
+        base_version=created["version"],
+        changes={
+            "digest_kind": "periodic",
+            "period": "2026-W52",
+            "visibility": "shareable",
+            "replace": {
+                "before": "Ship V1.7 M1 digest store.",
+                "after": "Shipped V1.7 M1 digest store and verified tests.",
+            },
+        },
+        summary="Archive weekly digest",
+        evidence="Week 52 milestone wrapped up.",
+    )
+    assert updated["status"] == "updated"
+    assert updated["version"] != created["version"]
+    backups = list((cfg.memory_home / "private" / "backups").glob("*.md"))
+    assert len(backups) >= 1
+
+    # Stale base_version -> VERSION_CONFLICT
+    with pytest.raises(MemDockError) as exc_conflict:
+        store.write_digest(
+            "update",
+            digest_id=did,
+            base_version=created["version"],
+            changes={"title": "Stale Title"},
+            summary="Stale update",
+            evidence="Stale evidence",
+        )
+    assert exc_conflict.value.code == ErrorCode.VERSION_CONFLICT
+
+    # Replace not unique -> REPLACE_NOT_UNIQUE
+    with pytest.raises(MemDockError) as exc_rep:
+        store.write_digest(
+            "update",
+            digest_id=did,
+            base_version=updated["version"],
+            changes={"replace": {"before": "DOES_NOT_EXIST", "after": "X"}},
+            summary="Bad replace",
+            evidence="Bad replace evidence",
+        )
+    assert exc_rep.value.code == ErrorCode.REPLACE_NOT_UNIQUE
+
+    # Unchanged update short-circuits cleanly
+    unchanged = store.write_digest(
+        "update",
+        digest_id=did,
+        base_version=updated["version"],
+        changes={"digest_kind": "periodic"},
+        summary="No-op digest_kind update",
+        evidence="Already periodic.",
+    )
+    assert unchanged["status"] == "unchanged"
+    assert unchanged["version"] == updated["version"]
+
+    # Delete -> private/trash/<ts>_<rand4>_digest_<did>.md + .meta.json
+    deleted = store.write_digest(
+        "delete",
+        digest_id=did,
+        base_version=updated["version"],
+        summary="Remove superseded weekly digest",
+        evidence="User requested cleanup.",
+    )
+    assert deleted == {
+        "status": "deleted",
+        "id": did,
+        "layer": "digest",
+        "recoverable": True,
+    }
+    assert not dfile.exists()
+    assert store.resolve(did) is None
+
+    trash_dir = cfg.memory_home / "private" / "trash"
+    trashed_mds = list(trash_dir.glob(f"*_digest_{did}.md"))
+    assert len(trashed_mds) == 1
+    assert re.fullmatch(
+        rf"\d{{8}}T\d{{6}}_\d{{6}}Z_[0-9a-f]{{4}}_digest_{re.escape(did)}\.md",
+        trashed_mds[0].name,
+    )
+    meta_path = trashed_mds[0].with_suffix(".meta.json")
+    assert meta_path.is_file()
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["entity_kind"] == "digest"
+    assert meta["card_id"] == did
+    assert meta["rel_path"] == f"{did}.md"
+    assert meta["layer"] == "digest"
+    assert meta["summary"] == "Remove superseded weekly digest"
+    assert meta["evidence"] == "User requested cleanup."
+    assert isinstance(meta["deleted_at"], str) and meta["deleted_at"]
+
+
+def test_digest_write_validation_gates_and_secret_scan(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = DigestStore(cfg, host_approval_verified=True)
+
+    # Reject unknown field & forbidden fields
+    for bad_field in (
+        "unknown_extra",
+        "id",
+        "updated",
+        "version",
+        "related_cards",
+        "imported_from",
+        "imported_source_hash",
+    ):
+        with pytest.raises(MemDockError) as exc_field:
+            store.write_digest(
+                "create",
+                changes={"title": "Test", bad_field: "val"},
+                summary="Try forbidden/unknown",
+                evidence="Test",
+            )
+        assert exc_field.value.code == ErrorCode.INVALID_ARGUMENT
+
+    # Reject create with non-empty digest_id or missing title
+    with pytest.raises(MemDockError) as exc_did:
+        store.write_digest(
+            "create",
+            digest_id="d_12345678",
+            changes={"title": "Explicit ID"},
+            summary="Try explicit id",
+            evidence="Test",
+        )
+    assert exc_did.value.code == ErrorCode.INVALID_ARGUMENT
+
+    with pytest.raises(MemDockError) as exc_title:
+        store.write_digest(
+            "create",
+            changes={"body": "Missing title"},
+            summary="Try missing title",
+            evidence="Test",
+        )
+    assert exc_title.value.code == ErrorCode.INVALID_ARGUMENT
+
+    # Reject missing summary / evidence
+    with pytest.raises(MemDockError) as exc_sum:
+        store.write_digest(
+            "create",
+            changes={"title": "Valid"},
+            summary="  ",
+            evidence="ok",
+        )
+    assert exc_sum.value.code == ErrorCode.INVALID_ARGUMENT
+
+    # Reject invalid digest_kind / visibility / business_fact_as_of / covered_spaces
+    with pytest.raises(MemDockError) as exc_kind:
+        store.write_digest(
+            "create",
+            changes={"title": "Valid", "digest_kind": "daily"},
+            summary="Bad kind",
+            evidence="Test",
+        )
+    assert exc_kind.value.code == ErrorCode.INVALID_ARGUMENT
+
+    with pytest.raises(MemDockError) as exc_vis:
+        store.write_digest(
+            "create",
+            changes={"title": "Valid", "visibility": "public"},
+            summary="Bad vis",
+            evidence="Test",
+        )
+    assert exc_vis.value.code == ErrorCode.INVALID_ARGUMENT
+
+    with pytest.raises(MemDockError) as exc_date:
+        store.write_digest(
+            "create",
+            changes={"title": "Valid", "business_fact_as_of": "2026-02-30"},
+            summary="Bad date",
+            evidence="Test",
+        )
+    assert exc_date.value.code == ErrorCode.INVALID_ARGUMENT
+
+    with pytest.raises(MemDockError) as exc_spaces:
+        store.write_digest(
+            "create",
+            changes={"title": "Valid", "covered_spaces": "work"},
+            summary="Bad covered_spaces",
+            evidence="Test",
+        )
+    assert exc_spaces.value.code == ErrorCode.INVALID_ARGUMENT
+
+    # Secret scan fail-closed with zero echo, including inside <private> and code blocks
+    fake_secret = "ghp_" + "D4" * 18
+    with pytest.raises(MemDockError) as exc_sec:
+        store.write_digest(
+            "create",
+            changes={
+                "title": "Secret Digest",
+                "body": f"<private>\n```\ntoken = {fake_secret}\n```\n</private>\n",
+            },
+            summary="Try secret",
+            evidence="Test",
+        )
+    assert exc_sec.value.code == ErrorCode.SECRET_DETECTED
+    assert fake_secret not in exc_sec.value.message
+    assert not list((cfg.memory_home / "user" / "digest").glob("*.md"))
+    assert not list((cfg.memory_home / "private" / "backups").glob("*.md"))
+
+    # Gates: digest_read_only=True -> READ_ONLY
+    ro_cfg = _make_config(tmp_path / "ro_digest", digest_read_only=True)
+    ro_store = DigestStore(ro_cfg, host_approval_verified=True)
+    with pytest.raises(MemDockError) as exc_ro:
+        ro_store.write_digest(
+            "create",
+            changes={"title": "Blocked"},
+            summary="RO blocked",
+            evidence="Test",
+        )
+    assert exc_ro.value.code == ErrorCode.READ_ONLY
+
+    # Gates: global_read_only=True -> READ_ONLY
+    gro_cfg = _make_config(tmp_path / "ro_global", global_read_only=True)
+    gro_store = DigestStore(gro_cfg, host_approval_verified=True)
+    with pytest.raises(MemDockError) as exc_gro:
+        gro_store.write_digest(
+            "create",
+            changes={"title": "Blocked"},
+            summary="Global RO blocked",
+            evidence="Test",
+        )
+    assert exc_gro.value.code == ErrorCode.READ_ONLY
+
+    # Gates: host_approval_verified=False -> APPROVAL_UNVERIFIED
+    unapproved = DigestStore(cfg, host_approval_verified=False)
+    with pytest.raises(MemDockError) as exc_app:
+        unapproved.write_digest(
+            "create",
+            changes={"title": "Unapproved"},
+            summary="No approval",
+            evidence="Test",
+        )
+    assert exc_app.value.code == ErrorCode.APPROVAL_UNVERIFIED
+
+    # Gates: FROZEN sentinel -> FROZEN
+    frozen_path = cfg.memory_home / "private" / "locks" / "FROZEN"
+    frozen_path.parent.mkdir(parents=True, exist_ok=True)
+    frozen_path.write_text("frozen for digest test\n", encoding="utf-8")
+    with pytest.raises(MemDockError) as exc_frz:
+        store.write_digest(
+            "create",
+            changes={"title": "Frozen"},
+            summary="Frozen",
+            evidence="Test",
+        )
+    assert exc_frz.value.code == ErrorCode.FROZEN
+
+
+def test_digest_search_latest_active_and_redaction(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = DigestStore(cfg)
+
+    # Empty store returns None for get_latest_active_entry and empty search
+    assert store.get_latest_active_entry() is None
+    assert store.search().items == []
+
+    fake_secret = "ghp_" + "E5" * 18
+
+    # Periodic cards only first -> get_latest_active_entry falls back to latest periodic
+    _write_raw_digest(
+        cfg.memory_home,
+        "d_00000001",
+        title="Weekly W50",
+        digest_kind="periodic",
+        period="2026-W50",
+        covered_spaces=["work"],
+        business_fact_as_of="2026-12-13",
+        tags=["weekly"],
+        updated="2026-12-13",
+        body="Wrapped up sprint 50.",
+    )
+    _write_raw_digest(
+        cfg.memory_home,
+        "d_00000002",
+        title="Weekly W51",
+        digest_kind="periodic",
+        period="2026-W51",
+        covered_spaces=["work", "personal"],
+        business_fact_as_of="2026-12-20",
+        tags=["weekly", "review"],
+        updated="2026-12-20",
+        body="Wrapped up sprint 51.",
+    )
+    fallback_entry = store.get_latest_active_entry()
+    assert fallback_entry is not None
+    assert fallback_entry.id == "d_00000002"
+    assert fallback_entry.layer == "digest"
+    assert fallback_entry.status_summary == "periodic"
+
+    # Add two active cards (same updated date -> id desc wins)
+    _write_raw_digest(
+        cfg.memory_home,
+        "d_00000003",
+        title="Active Hub A",
+        digest_kind="active",
+        covered_spaces=["work"],
+        business_fact_as_of="2026-12-22",
+        tags=["hub"],
+        updated="2026-12-22",
+        body=f"Public status.\n<private>Hidden note</private>\nToken: {fake_secret}\n",
+    )
+    _write_raw_digest(
+        cfg.memory_home,
+        "d_00000004",
+        title="Active Hub B",
+        digest_kind="active",
+        covered_spaces=["work", "secret"],
+        business_fact_as_of="2026-12-22",
+        tags=["hub", "priority"],
+        updated="2026-12-22",
+        body="Active milestone focus on M1.",
+    )
+
+    latest_active = store.get_latest_active_entry()
+    assert latest_active is not None
+    assert latest_active.id == "d_00000004"
+    assert latest_active.status_summary == "active"
+
+    # Empty query: active first, then updated desc, then id desc
+    page = store.search(query=None, limit=10)
+    assert [item.id for item in page.items] == [
+        "d_00000004",
+        "d_00000003",
+        "d_00000002",
+        "d_00000001",
+    ]
+    expected_keys = {
+        "id",
+        "layer",
+        "title",
+        "status_summary",
+        "business_fact_as_of",
+        "updated",
+        "version",
+        "snippet",
+    }
+    by_id = {item.id: item.to_dict() for item in page.items}
+    for entry_dict in by_id.values():
+        assert set(entry_dict.keys()) == expected_keys
+        assert entry_dict["layer"] == "digest"
+    assert "Hidden note" not in by_id["d_00000003"]["snippet"]
+    assert fake_secret not in by_id["d_00000003"]["snippet"]
+
+    # Filters: tag:, kind:, status:
+    assert [i.id for i in store.search("kind:periodic tag:review").items] == [
+        "d_00000002"
+    ]
+    assert [i.id for i in store.search("status:active tag:priority").items] == [
+        "d_00000004"
+    ]
+    assert [i.id for i in store.search("milestone").items] == ["d_00000004"]
+
+    # Pagination
+    p1 = store.search(limit=2)
+    assert [i.id for i in p1.items] == ["d_00000004", "d_00000003"]
+    assert p1.next_cursor == "offset:2"
+    p2 = store.search(limit=2, cursor=p1.next_cursor)
+    assert [i.id for i in p2.items] == ["d_00000002", "d_00000001"]
+    assert p2.next_cursor is None
+
+
+def test_read_digest_modes_budget_and_tolerance(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = _make_config(tmp_path)
+    did = "d_aaaa0001"
+    long_body = (
+        "# Executive Summary\n"
+        "Cross-space focus.\n"
+        "<private>\nPersonal reflection.\n</private>\n"
+        "# Detailed Timeline\n"
+        + ("Timeline detail line.\n" * 40)
+    )
+    _write_raw_digest(
+        cfg.memory_home,
+        did,
+        title="2026 Year-End Digest",
+        digest_kind="periodic",
+        period="2026-12",
+        covered_spaces=["work", "personal"],
+        business_fact_as_of="2026-12-25",
+        visibility="private",
+        tags=["year-end"],
+        updated="2026-12-25",
+        body=long_body,
+    )
+
+    # Corrupt file should be skipped with [WARN] when tolerant=True
+    (cfg.memory_home / "user" / "digest" / "d_badutf8.md").write_bytes(
+        b"\xff\xfe\x00\x01"
+    )
+    (cfg.memory_home / "user" / "digest" / "d_nofm.md").write_text(
+        "No frontmatter.\n", encoding="utf-8"
+    )
+
+    store = DigestStore(cfg)
+    digests = store.list_all_digests(tolerant=True)
+    assert [d.id for d in digests] == [did]
+    captured = capsys.readouterr()
+    assert "[WARN]" in captured.err
+
+    with pytest.raises(MemDockError) as exc_strict:
+        store.list_all_digests(tolerant=False)
+    assert exc_strict.value.code == ErrorCode.INVALID_ARGUMENT
+
+    # 1. Default outline when body exceeds short_card_chars
+    outline_res = store.read_digest(
+        did,
+        short_card_chars=100,
+        full_budget_chars=300,
+    )
+    assert outline_res["id"] == did
+    assert outline_res["layer"] == "digest"
+    assert outline_res["digest_kind"] == "periodic"
+    assert outline_res["period"] == "2026-12"
+    assert outline_res["covered_spaces"] == ["work", "personal"]
+    assert outline_res["business_fact_as_of"] == "2026-12-25"
+    assert outline_res["visibility"] == "private"
+    assert outline_res["mode_used"] == "outline"
+    assert outline_res["budget_exceeded"] is False
+    assert outline_res["has_private_blocks"] is True
+    assert outline_res["private_line_ranges"] == [[3, 5]]
+    assert outline_res["data_boundary_notice"] == DATA_BOUNDARY_NOTICE
+    assert outline_res["outline"][0]["has_private_blocks"] is True
+
+    # 2. Explicit full over budget degrades to outline
+    degraded = store.read_digest(
+        did,
+        mode="full",
+        short_card_chars=100,
+        full_budget_chars=300,
+    )
+    assert degraded["mode_used"] == "outline"
+    assert degraded["budget_exceeded"] is True
+
+    # 3. Section mode
+    sec_res = store.read_digest(
+        did,
+        mode="section",
+        section="sec_0",
+        short_card_chars=100,
+        full_budget_chars=300,
+    )
+    assert sec_res["mode_used"] == "section"
+    assert sec_res["section"]["section_id"] == "sec_0"
+    assert sec_res["section"]["start_line"] == 1
+    assert sec_res["section"]["has_private_blocks"] is True
+
+    # 4. Full mode within budget
+    full_res = store.read_digest(
+        did,
+        mode="full",
+        short_card_chars=5000,
+        full_budget_chars=12000,
+    )
+    assert full_res["mode_used"] == "full"
+    assert full_res["line_count"] > 10
+    assert full_res["content"] == long_body
+
+    # 5. Unknown ID -> NOT_FOUND
+    with pytest.raises(MemDockError) as exc_nf:
+        store.read_digest("d_99999999")
+    assert exc_nf.value.code == ErrorCode.NOT_FOUND
