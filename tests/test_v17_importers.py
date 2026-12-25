@@ -544,3 +544,86 @@ def test_import_business_items_extra_updates_and_missing_people_dir(
     # Verify parsed document also round-trips cleanly
     parsed = parse_document(card.file_path.read_text(encoding="utf-8"))
     assert parsed.frontmatter["id"] == card.id
+
+
+def test_rendered_output_secret_scan_catches_extra_updates_and_title_fallback(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_token = "ghp_" + "B2" * 18
+    home = tmp_path / "memory_home"
+    _write_person_card(home, person_id="p_11111111", name="Alice Zhang")
+    _write_person_card(home, person_id="p_33333333", name="Wang One", aliases=["老王"])
+    _write_person_card(home, person_id="p_44444444", name="Wang Two", aliases=["老王"])
+
+    clean_body = "Clean body mentioning [[Alice Zhang]] and [[老王]].\n"
+    secret_via_extra = ImportSourceItem(
+        source_key="feed.json#item-secret",
+        raw_text="---\nid: m_cafe0001\n---\n" + clean_body,
+        suggested_rel=Path("secret_item.md"),
+        title_fallback="Clean Fallback",
+        extra_updates={
+            "title": f"Leaked {fake_token}",
+            "tags": ["import"],
+        },
+    )
+    secret_via_fallback = ImportSourceItem(
+        source_key="notes/fallback_secret.md",
+        raw_text=clean_body,
+        suggested_rel=Path("fallback_secret.md"),
+        title_fallback=f"Token {fake_token}",
+    )
+    clean_after_skipped = ImportSourceItem(
+        source_key="notes/clean_after.md",
+        raw_text="---\nid: m_cafe0001\ntitle: Clean After\n---\nAll clean.\n",
+        suggested_rel=Path("clean_after.md"),
+        title_fallback="Clean After",
+    )
+
+    target_skip = home / "spaces" / "skip_demo"
+    res_skip = import_business_items(
+        items=[secret_via_extra, secret_via_fallback, clean_after_skipped],
+        target_space_root=target_skip,
+        memory_home=home,
+        space_id="skip_demo",
+        link_people=True,
+        allow_secrets=False,
+    )
+    err_skip = capsys.readouterr().err
+    assert res_skip["imported_count"] == 1
+    assert res_skip["skipped_secrets"] == 2
+    assert res_skip["skipped_count"] == 2
+    assert res_skip["linked_people_count"] == 0
+    assert res_skip["ambiguous_people_links"] == []
+    assert len(res_skip["secret_findings"]) == 2
+    assert fake_token not in err_skip
+    assert fake_token not in str(res_skip)
+    skip_cards = scan_space_cards(home, "skip_demo", space_root=target_skip)
+    assert len(skip_cards) == 1
+    # Skipped secret item must NOT have polluted used_ids
+    assert skip_cards[0].id == "m_cafe0001"
+    assert "imported_id" not in skip_cards[0].frontmatter
+
+    # With allow_secrets=True, secret items import with warnings and zero secret echo
+    target_allow = home / "spaces" / "allow_demo"
+    res_allow = import_business_items(
+        items=[secret_via_extra, secret_via_fallback],
+        target_space_root=target_allow,
+        memory_home=home,
+        space_id="allow_demo",
+        link_people=True,
+        allow_secrets=True,
+    )
+    err_allow = capsys.readouterr().err
+    assert res_allow["imported_count"] == 2
+    assert res_allow["skipped_secrets"] == 0
+    assert res_allow["allowed_secret_files"] == [
+        "feed.json#item-secret",
+        "notes/fallback_secret.md",
+    ]
+    assert len(res_allow["secret_findings"]) == 2
+    assert res_allow["linked_people_count"] == 2
+    assert len(res_allow["ambiguous_people_links"]) == 2
+    assert fake_token not in err_allow
+    assert fake_token not in str(res_allow)
+    assert len(scan_space_cards(home, "allow_demo", space_root=target_allow)) == 2

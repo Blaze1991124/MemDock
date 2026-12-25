@@ -92,18 +92,16 @@ def _clean_import_str(value: Any) -> str | None:
     return text if text else None
 
 
-def _allocate_card_id(space_id: str, rel_posix: str, used_ids: set[str]) -> str:
+def _pick_card_id(space_id: str, rel_posix: str, used_ids: set[str]) -> str:
     digest = hashlib.sha256(f"{space_id}:{rel_posix}".encode("utf-8")).hexdigest()
     for length in range(8, len(digest) + 1):
         candidate = f"m_{digest[:length]}"
         if candidate not in used_ids:
-            used_ids.add(candidate)
             return candidate
     suffix = 2
     while True:
         candidate = f"m_{digest}_{suffix}"
         if candidate not in used_ids:
-            used_ids.add(candidate)
             return candidate
         suffix += 1
 
@@ -358,36 +356,42 @@ def import_business_items(
             for entry in layer_dir.iterdir():
                 used_filenames.add(os.path.normcase(entry.name))
 
+        def _handle_secret_findings(source_key: str, findings: list[Any]) -> bool:
+            """Record secret findings; return True if item should be skipped."""
+            nonlocal skipped_secrets, skipped_count
+            summary = format_findings(findings)
+            secret_findings_report.append(
+                {
+                    "source": source_key,
+                    "findings": [
+                        {"rule": f.rule_id, "region": f.region, "line": f.line}
+                        for f in findings
+                    ],
+                }
+            )
+            if not allow_secrets:
+                skipped_secrets += 1
+                skipped_count += 1
+                msg = f"{source_key}: skipped, potential credential at {summary}."
+                warnings.append(msg)
+                _log("WARN", msg)
+                return True
+            allowed_secret_files.append(source_key)
+            msg = (
+                f"{source_key}: allowed via --allow-secrets, "
+                f"potential credential at {summary}."
+            )
+            warnings.append(msg)
+            _log("WARN", msg)
+            return False
+
         for item in items:
             raw_text = item.raw_text[1:] if item.raw_text.startswith("\ufeff") else item.raw_text
             source_hash = compute_source_hash(raw_text)
 
-            findings = scan_card_text(raw_text)
-            if findings:
-                summary = format_findings(findings)
-                secret_findings_report.append(
-                    {
-                        "source": item.source_key,
-                        "findings": [
-                            {"rule": f.rule_id, "region": f.region, "line": f.line}
-                            for f in findings
-                        ],
-                    }
-                )
-                if not allow_secrets:
-                    skipped_secrets += 1
-                    skipped_count += 1
-                    msg = f"{item.source_key}: skipped, potential credential at {summary}."
-                    warnings.append(msg)
-                    _log("WARN", msg)
-                    continue
-                allowed_secret_files.append(item.source_key)
-                msg = (
-                    f"{item.source_key}: allowed via --allow-secrets, "
-                    f"potential credential at {summary}."
-                )
-                warnings.append(msg)
-                _log("WARN", msg)
+            raw_findings = scan_card_text(raw_text)
+            if raw_findings and _handle_secret_findings(item.source_key, raw_findings):
+                continue
 
             existing_card = existing_by_source.get(item.source_key)
             if existing_card is not None:
@@ -411,46 +415,47 @@ def import_business_items(
             fm = dict(parsed.frontmatter) if isinstance(parsed.frontmatter, dict) else {}
             updates: dict[str, Any] = {}
             effective_layer = existing_card.layer if existing_card is not None else target_layer
+            item_warnings: list[str] = []
+            pending_new_id: str | None = None
 
-            # 1. id normalization & preservation / collision backup
+            # 1. id normalization & preservation / collision backup (deferred used_ids mutation)
             orig_id = _clean_import_str(fm.get("id"))
             if existing_card is not None:
                 if existing_card.id is not None:
                     card_id = existing_card.id
                 else:
-                    card_id = _allocate_card_id(space_id, item.source_key, used_ids)
+                    card_id = _pick_card_id(space_id, item.source_key, used_ids)
+                    pending_new_id = card_id
                 if orig_id is not None and orig_id != card_id:
                     updates["imported_id"] = orig_id
                 if orig_id != card_id:
                     updates["id"] = card_id
             else:
                 if orig_id is None:
-                    card_id = _allocate_card_id(space_id, item.source_key, used_ids)
+                    card_id = _pick_card_id(space_id, item.source_key, used_ids)
+                    pending_new_id = card_id
                     updates["id"] = card_id
                 elif orig_id in used_ids:
                     updates["imported_id"] = orig_id
-                    card_id = _allocate_card_id(space_id, item.source_key, used_ids)
+                    card_id = _pick_card_id(space_id, item.source_key, used_ids)
+                    pending_new_id = card_id
                     updates["id"] = card_id
-                    msg = (
+                    item_warnings.append(
                         f"{item.source_key}: colliding id '{orig_id}' backed up to "
                         f"imported_id and reassigned '{card_id}'."
                     )
-                    warnings.append(msg)
-                    _log("WARN", msg)
                 else:
                     card_id = orig_id
-                    used_ids.add(orig_id)
+                    pending_new_id = orig_id
 
             # 2. layer normalization & conflict backup
             orig_layer = _clean_import_str(fm.get("layer"))
             if orig_layer is not None and orig_layer != effective_layer:
                 updates["imported_layer"] = orig_layer
-                msg = (
+                item_warnings.append(
                     f"{item.source_key}: conflicting layer '{orig_layer}' backed up to "
                     f"imported_layer and normalized to '{effective_layer}'."
                 )
-                warnings.append(msg)
-                _log("WARN", msg)
             if orig_layer != effective_layer:
                 updates["layer"] = effective_layer
 
@@ -462,12 +467,10 @@ def import_business_items(
             elif orig_validity.lower() not in L1_VALID_VALIDITY:
                 updates["imported_validity"] = orig_validity
                 updates["validity"] = "current"
-                msg = (
+                item_warnings.append(
                     f"{item.source_key}: invalid validity '{orig_validity}' backed up to "
                     "imported_validity and normalized to 'current'."
                 )
-                warnings.append(msg)
-                _log("WARN", msg)
 
             # 4. title, visibility, updated defaults
             if _clean_import_str(fm.get("title")) is None:
@@ -499,7 +502,9 @@ def import_business_items(
             updates["imported_from"] = item.source_key
             updates["imported_source_hash"] = source_hash
 
-            # 7. optional --link-people deterministic attachment
+            # 7. optional --link-people deterministic attachment (deferred counter/report mutation)
+            item_linked_count = 0
+            item_ambiguous: list[dict[str, Any]] = []
             if link_people:
                 matched_ids, ambiguous = resolve_people_links(parsed.body, people_lookup)
                 if matched_ids:
@@ -513,25 +518,39 @@ def import_business_items(
                             seen_people.add(pid)
                             merged_people.append(pid)
                     updates["people"] = merged_people
-                    linked_people_count += len(matched_ids)
+                    item_linked_count = len(matched_ids)
                 for entry in ambiguous:
-                    ambiguous_people_links.append(
+                    item_ambiguous.append(
                         {
                             "source": item.source_key,
                             "mention": entry["mention"],
                             "candidates": entry["candidates"],
                         }
                     )
-                    msg = (
+                    item_warnings.append(
                         f"{item.source_key}: ambiguous people mention '[[{entry['mention']}]]' "
                         f"matches candidates {', '.join(entry['candidates'])}; skipped."
                     )
-                    warnings.append(msg)
-                    _log("WARN", msg)
 
             out_text = update_frontmatter_lines(raw_text, updates)
             if not out_text.endswith("\n"):
                 out_text += "\n"
+
+            # Re-scan rendered output when raw_text was clean so credentials injected
+            # via extra_updates or title_fallback are caught before any state mutation.
+            if not raw_findings:
+                out_findings = scan_card_text(out_text)
+                if out_findings and _handle_secret_findings(item.source_key, out_findings):
+                    continue
+
+            if pending_new_id is not None:
+                used_ids.add(pending_new_id)
+            for msg in item_warnings:
+                warnings.append(msg)
+                _log("WARN", msg)
+            linked_people_count += item_linked_count
+            ambiguous_people_links.extend(item_ambiguous)
+
             out_bytes = out_text.encode("utf-8")
 
             if existing_card is not None:
