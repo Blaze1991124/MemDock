@@ -1689,4 +1689,374 @@ def test_import_people_csv_multiline_pem_in_unknown_column_and_nul_csv_error(
     assert exc_csv_err.value.code == ErrorCode.INVALID_ARGUMENT.value
 
 
+# ---------------------------------------------------------------------------
+# Task 4: Unified `memdock import` CLI Wiring & Strict Format Guards
+# ---------------------------------------------------------------------------
+
+
+def _run_cli_json_v17(
+    argv: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> tuple[int, dict[str, Any]]:
+    import json
+    from memdock import cli
+
+    code = cli.main(argv)
+    captured = capsys.readouterr()
+    return code, json.loads(captured.out)
+
+
+def test_cli_import_people_csv_and_people_markdown_json_and_text(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from memdock import cli
+    from memdock.config import HubConfig, ProfileConfig
+    from memdock.people import PeopleStore
+
+    home = tmp_path / "memory_home"
+
+    # 1. people-csv --json
+    csv_file = tmp_path / "contacts.csv"
+    csv_file.write_text(
+        "name,org,role,notes\n"
+        "Alice CSV,Acme,Engineer,Met at summit\n"
+        "Bob CSV,Beta,PM,Follow up\n",
+        encoding="utf-8",
+        newline="",
+    )
+    code_csv, res_csv = _run_cli_json_v17(
+        [
+            "import",
+            "--from",
+            "people-csv",
+            "--source",
+            str(csv_file),
+            "--memory-home",
+            str(home),
+            "--json",
+        ],
+        capsys,
+    )
+    assert code_csv == 0
+    assert res_csv["format"] == "people-csv"
+    assert res_csv["imported_count"] == 2
+    assert res_csv["updated_count"] == 0
+
+    # Re-import CSV in text mode (without --json): verify concise key counts on stdout
+    code_csv_txt = cli.main(
+        [
+            "import",
+            "--from",
+            "people-csv",
+            "--source",
+            str(csv_file),
+            "--memory-home",
+            str(home),
+        ]
+    )
+    out_csv_txt = capsys.readouterr().out
+    assert code_csv_txt == 0
+    for token in (
+        "imported=0",
+        "updated=0",
+        "skipped_unchanged=2",
+        "changed_sources=0",
+        "secrets_skipped=0",
+        "skipped_duplicates=0",
+        "potential_duplicates=0",
+    ):
+        assert token in out_csv_txt
+
+    # 2. people-markdown (with potential duplicate & duplicate skip) in --json & text
+    md_dir = tmp_path / "people_md"
+    md_dir.mkdir()
+    (md_dir / "alice_other.md").write_text(
+        "# Alice CSV\n\n- org: Gamma\n- role: Advisor\n",
+        encoding="utf-8",
+    )
+    (md_dir / "bob_dup.md").write_text(
+        "# Bob CSV\n\n- org: Beta\n",
+        encoding="utf-8",
+    )
+    code_md, res_md = _run_cli_json_v17(
+        [
+            "import",
+            "--from",
+            "people-markdown",
+            "--source",
+            str(md_dir),
+            "--memory-home",
+            str(home),
+            "--json",
+        ],
+        capsys,
+    )
+    assert code_md == 0
+    assert res_md["format"] == "people-markdown"
+    assert res_md["imported_count"] == 1
+    assert res_md["skipped_duplicates"] == 1
+    assert len(res_md["potential_duplicates"]) == 1
+
+    # Modify alice_other.md and run --update-existing in text mode
+    (md_dir / "alice_other.md").write_text(
+        "# Alice CSV\n\n- org: Gamma\n- role: Lead Advisor\n",
+        encoding="utf-8",
+    )
+    code_md_upd = cli.main(
+        [
+            "import",
+            "--from",
+            "people-markdown",
+            "--source",
+            str(md_dir),
+            "--memory-home",
+            str(home),
+            "--update-existing",
+        ]
+    )
+    out_md_upd = capsys.readouterr().out
+    assert code_md_upd == 0
+    for token in (
+        "imported=0",
+        "updated=1",
+        "skipped_unchanged=0",
+        "changed_sources=0",
+        "secrets_skipped=0",
+        "skipped_duplicates=1",
+        "potential_duplicates=0",
+    ):
+        assert token in out_md_upd
+
+    cfg = HubConfig(
+        memory_home=home,
+        read_only=True,
+        profile=ProfileConfig(read_only=True),
+        bindings=(),
+    )
+    people = PeopleStore(cfg).list_all_people()
+    assert len(people) == 3
+
+
+def test_cli_import_business_formats_notion_json_memory_file_and_obsidian_flags(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+    from memdock import cli
+
+    home = tmp_path / "memory_home"
+    _write_person_card(
+        home, person_id="p_11111111", name="Alice Zhang", aliases=["Alice"]
+    )
+    _write_person_card(home, person_id="p_33333333", name="Wang One", aliases=["老王"])
+    _write_person_card(home, person_id="p_44444444", name="Wang Two", aliases=["老王"])
+
+    # Initialize spaces via CLI
+    for sid in ("notion_sp", "json_sp", "mem_sp", "obs_sp"):
+        ws = tmp_path / f"ws_{sid}"
+        ws.mkdir()
+        init_code, _ = _run_cli_json_v17(
+            [
+                "init",
+                "--workspace",
+                str(ws),
+                "--space-id",
+                sid,
+                "--memory-home",
+                str(home),
+                "--json",
+            ],
+            capsys,
+        )
+        assert init_code == 0
+
+    # 1. notion --json and text
+    notion_dir = tmp_path / "notion_src"
+    notion_dir.mkdir()
+    nid = "11112222333344445555666677778888"
+    (notion_dir / f"Design Doc {nid}.md").write_text(
+        f"# Design Doc {nid}\n\nOwner: [[Alice Zhang]].\n",
+        encoding="utf-8",
+    )
+    code_n, res_n = _run_cli_json_v17(
+        [
+            "import",
+            "--from",
+            "notion",
+            "--source",
+            str(notion_dir),
+            "--memory-home",
+            str(home),
+            "--space-id",
+            "notion_sp",
+            "--link-people",
+            "--json",
+        ],
+        capsys,
+    )
+    assert code_n == 0
+    assert res_n["imported_count"] == 1
+    assert res_n["linked_people_count"] == 1
+    assert res_n["imported_files"] == ["L1/Design Doc.md"]
+
+    # 2. json --json
+    json_file = tmp_path / "records.json"
+    json_file.write_text(
+        json.dumps([{"title": "JSON Fact", "content": "Stored via CLI."}]),
+        encoding="utf-8",
+    )
+    code_j, res_j = _run_cli_json_v17(
+        [
+            "import",
+            "--from",
+            "json",
+            "--source",
+            str(json_file),
+            "--memory-home",
+            str(home),
+            "--space-id",
+            "json_sp",
+            "--json",
+        ],
+        capsys,
+    )
+    assert code_j == 0
+    assert res_j["imported_count"] == 1
+
+    # 3. memory-file --split-level 2 --json and text
+    mem_file = tmp_path / "MEMORY.md"
+    mem_file.write_text(
+        "# Main Memory\n\n"
+        "## Section Alpha\n\nAlpha details.\n\n"
+        "## Section Beta\n\nBeta details.\n",
+        encoding="utf-8",
+    )
+    code_m, res_m = _run_cli_json_v17(
+        [
+            "import",
+            "--from",
+            "memory-file",
+            "--source",
+            str(mem_file),
+            "--memory-home",
+            str(home),
+            "--space-id",
+            "mem_sp",
+            "--split-level",
+            "2",
+            "--json",
+        ],
+        capsys,
+    )
+    assert code_m == 0
+    assert res_m["imported_count"] == 2
+
+    # 4. obsidian --link-people --update-existing (initial + modified text output)
+    obs_dir = tmp_path / "obs_vault"
+    obs_dir.mkdir()
+    obs_note = obs_dir / "meeting.md"
+    obs_note.write_text(
+        "# Meeting v1\n\nTalked with [[Alice]] and [[老王]].\n",
+        encoding="utf-8",
+    )
+    code_o1, res_o1 = _run_cli_json_v17(
+        [
+            "import",
+            "--from",
+            "obsidian",
+            "--source",
+            str(obs_dir),
+            "--memory-home",
+            str(home),
+            "--space-id",
+            "obs_sp",
+            "--link-people",
+            "--json",
+        ],
+        capsys,
+    )
+    assert code_o1 == 0
+    assert res_o1["imported_count"] == 1
+    assert res_o1["linked_people_count"] == 1
+    assert len(res_o1["ambiguous_people_links"]) == 1
+
+    # Modify obsidian note and run with --link-people --update-existing without --json
+    obs_note.write_text(
+        "# Meeting v2\n\nUpdated with [[Alice Zhang]] and [[老王]].\n",
+        encoding="utf-8",
+    )
+    code_o2 = cli.main(
+        [
+            "import",
+            "--from",
+            "obsidian",
+            "--source",
+            str(obs_dir),
+            "--memory-home",
+            str(home),
+            "--space-id",
+            "obs_sp",
+            "--link-people",
+            "--update-existing",
+        ]
+    )
+    out_o2 = capsys.readouterr().out
+    assert code_o2 == 0
+    for token in (
+        "imported=0",
+        "updated=1",
+        "skipped_unchanged=0",
+        "changed_sources=0",
+        "secrets_skipped=0",
+        "linked_people=1",
+        "ambiguous_people=1",
+    ):
+        assert token in out_o2
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--from", "legacy", "--link-people"],
+        ["--from", "legacy", "--update-existing"],
+        ["--from", "legacy", "--split-level", "1"],
+        ["--from", "people-csv", "--space-id", "work"],
+        ["--from", "people-markdown", "--target", "placeholder_target"],
+        ["--from", "people-markdown", "--link-people"],
+        ["--from", "people-csv", "--split-level", "2"],
+        ["--from", "markdown", "--space-id", "work", "--split-level", "2"],
+        ["--from", "notion"],
+    ],
+)
+def test_cli_import_strict_format_guards_reject_invalid_combinations(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+) -> None:
+    from memdock import cli
+
+    home = tmp_path / "memory_home"
+    src = tmp_path / "src"
+    src.mkdir()
+    resolved_args = [
+        str(tmp_path / "x") if arg == "placeholder_target" else arg
+        for arg in extra_args
+    ]
+    code = cli.main(
+        [
+            "import",
+            "--source",
+            str(src),
+            "--memory-home",
+            str(home),
+            *resolved_args,
+        ]
+    )
+    err = capsys.readouterr().err
+    assert code == 1
+    assert ErrorCode.INVALID_ARGUMENT.value in err
+
+
+
 

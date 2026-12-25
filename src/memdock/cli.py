@@ -40,6 +40,12 @@ from memdock.config import (
     resolve_memory_home,
 )
 from memdock.errors import ErrorCode, MemDockError
+from memdock.importers import (
+    import_json_source,
+    import_memory_file,
+    import_notion_directory,
+    import_people_source,
+)
 from memdock.migrate import import_markdown_directory, stage_legacy_memory
 from memdock.presets import PRESETS
 
@@ -192,20 +198,35 @@ def _build_init_parser() -> argparse.ArgumentParser:
 def _build_import_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="memdock import",
-        description="Import legacy, Markdown, or Obsidian notes into a MemDock space.",
+        description=(
+            "Import legacy, Markdown, Obsidian, Notion, JSON, memory-file, "
+            "or people notes into MemDock."
+        ),
     )
     parser.add_argument(
         "--from",
         dest="import_from",
-        choices=("legacy", "markdown", "obsidian"),
+        choices=(
+            "legacy",
+            "markdown",
+            "obsidian",
+            "notion",
+            "json",
+            "memory-file",
+            "people-markdown",
+            "people-csv",
+        ),
         required=True,
-        help="Source format: legacy, markdown, or obsidian.",
+        help=(
+            "Source format: legacy, markdown, obsidian, notion, json, "
+            "memory-file, people-markdown, or people-csv."
+        ),
     )
     parser.add_argument(
         "--source",
         required=True,
         type=Path,
-        help="Source directory to import from (strictly read-only).",
+        help="Source file or directory to import from (strictly read-only).",
     )
     parser.add_argument(
         "--target",
@@ -222,13 +243,33 @@ def _build_import_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--space-id",
         default=None,
-        help="Target space identifier (required for markdown/obsidian; default 'work' for legacy).",
+        help=(
+            "Target space identifier (required for business formats; "
+            "default 'work' for legacy; disallowed for people formats)."
+        ),
     )
     parser.add_argument(
         "--target-layer",
         choices=("L1", "L2"),
         default="L1",
-        help="Destination layer for markdown/obsidian imports (default: L1).",
+        help="Destination layer for business imports (default: L1).",
+    )
+    parser.add_argument(
+        "--link-people",
+        action="store_true",
+        help="Auto-link unambiguous [[Name]]/[[Alias]] mentions to existing people IDs.",
+    )
+    parser.add_argument(
+        "--update-existing",
+        action="store_true",
+        help="Update previously imported cards in place when source content changed.",
+    )
+    parser.add_argument(
+        "--split-level",
+        type=int,
+        choices=(1, 2),
+        default=None,
+        help="Heading split level (1 or 2) for --from memory-file imports.",
     )
     parser.add_argument(
         "--dry-run",
@@ -268,7 +309,10 @@ def _build_top_parser() -> argparse.ArgumentParser:
     sub.add_parser("backups", help="Inspect or restore pre-write backups in private/backups/.")
     sub.add_parser("unlock", help="Remove stale dead-PID lockfiles in private/locks/.")
     sub.add_parser("unfreeze", help="Remove private/locks/FROZEN sentinel.")
-    sub.add_parser("import", help="Import legacy, Markdown, or Obsidian notes into a space.")
+    sub.add_parser(
+        "import",
+        help="Import legacy, Markdown, Obsidian, Notion, JSON, memory-file, or people notes.",
+    )
     sub.add_parser("serve", help="Run the MemDock MCP stdio server.")
     sub.add_parser("bench", help="Run synthetic scan and search benchmarks.")
     return parser
@@ -782,12 +826,47 @@ def _handle_init(rest: list[str]) -> int:
     return 0
 
 
+def _format_import_summary(import_from: str, report: dict[str, Any]) -> str:
+    parts = [
+        f"IMPORT ({import_from}):",
+        f"dry_run={report['dry_run']}",
+        f"imported={report['imported_count']}",
+        f"updated={report.get('updated_count', 0)}",
+        f"skipped_unchanged={report.get('skipped_unchanged', 0)}",
+        f"changed_sources={len(report.get('changed_sources', ()))}",
+        f"secrets_skipped={report.get('skipped_secrets', 0)}",
+    ]
+    if import_from in {"people-markdown", "people-csv"}:
+        parts.extend(
+            [
+                f"skipped_duplicates={report.get('skipped_duplicates', 0)}",
+                f"potential_duplicates={len(report.get('potential_duplicates', ()))}",
+            ]
+        )
+    else:
+        parts.extend(
+            [
+                f"linked_people={report.get('linked_people_count', 0)}",
+                f"ambiguous_people={len(report.get('ambiguous_people_links', ()))}",
+            ]
+        )
+    return " ".join(parts)
+
+
 def _handle_import(rest: list[str]) -> int:
     parser = _build_import_parser()
     args = parser.parse_args(rest)
     mem_home = resolve_memory_home(args.memory_home)
+    import_from = args.import_from
 
-    if args.import_from == "legacy":
+    if import_from == "legacy":
+        if args.link_people or args.update_existing or args.split_level is not None:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                "--link-people, --update-existing, and --split-level are not supported for "
+                "--from legacy: it is a one-shot empty-target staging path "
+                "(use --from markdown for incremental or linked imports).",
+            )
         space_id = args.space_id or "work"
         if args.target is not None:
             target_dir = args.target
@@ -806,36 +885,84 @@ def _handle_import(rest: list[str]) -> int:
             f"staged={report['staged_card_count']}, secrets_skipped={report.get('skipped_secrets', 0)}, "
             f"verified={report['verified']}.",
         )
+    elif import_from in {"people-markdown", "people-csv"}:
+        if (
+            args.space_id
+            or args.target is not None
+            or args.link_people
+            or args.split_level is not None
+        ):
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                f"--space-id, --target, --link-people, and --split-level are not supported "
+                f"for --from {import_from}: people imports write directly to <MEMORY_HOME>/people/.",
+            )
+        report = import_people_source(
+            fmt=import_from,
+            source_path=args.source,
+            memory_home=mem_home,
+            dry_run=bool(args.dry_run),
+            allow_secrets=bool(args.allow_secrets),
+            update_existing=bool(args.update_existing),
+        )
+        _log("INFO", _format_import_summary(import_from, report))
     else:
+        if args.split_level is not None and import_from != "memory-file":
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                "--split-level is only supported for --from memory-file.",
+            )
         if not args.space_id:
             raise MemDockError(
                 ErrorCode.INVALID_ARGUMENT,
-                "--space-id is required for markdown/obsidian import.",
+                f"--space-id is required for {import_from} import.",
             )
         if args.target is not None:
             target_space_root = args.target
         else:
             target_space_root = load_config(mem_home).resolve_space_root(args.space_id)
-        report = import_markdown_directory(
-            source_dir=args.source,
-            target_space_root=target_space_root,
-            memory_home=mem_home,
-            space_id=args.space_id,
-            target_layer=args.target_layer,
-            dry_run=bool(args.dry_run),
-            allow_secrets=bool(args.allow_secrets),
-        )
-        _log(
-            "INFO",
-            f"{args.import_from.capitalize()} import complete (dry_run={report['dry_run']}): "
-            f"imported={report['imported_count']}, skipped={report['skipped_count']}, "
-            f"secrets_skipped={report['skipped_secrets']}, warnings={report['warning_count']}.",
-        )
+
+        common_kwargs = {
+            "target_space_root": target_space_root,
+            "memory_home": mem_home,
+            "space_id": args.space_id,
+            "target_layer": args.target_layer,
+            "dry_run": bool(args.dry_run),
+            "allow_secrets": bool(args.allow_secrets),
+            "link_people": bool(args.link_people),
+            "update_existing": bool(args.update_existing),
+        }
+        if import_from in {"markdown", "obsidian"}:
+            report = import_markdown_directory(source_dir=args.source, **common_kwargs)
+        elif import_from == "notion":
+            report = import_notion_directory(source_dir=args.source, **common_kwargs)
+        elif import_from == "json":
+            report = import_json_source(source_path=args.source, **common_kwargs)
+        elif import_from == "memory-file":
+            report = import_memory_file(
+                source_path=args.source,
+                split_level=args.split_level,
+                **common_kwargs,
+            )
+        else:
+            raise MemDockError(
+                ErrorCode.INVALID_ARGUMENT,
+                f"Unsupported import format: {import_from}",
+            )
+        _log("INFO", _format_import_summary(import_from, report))
 
     if args.json:
         _emit_json(report)
-    else:
+    elif import_from == "legacy":
         _emit_text("\n".join(f"{k}: {v}" for k, v in report.items()) + "\n")
+    else:
+        lines = [_format_import_summary(import_from, report)]
+        target_label = report.get("target_space_root") or report.get("target_dir")
+        if target_label:
+            lines.append(f"target: {target_label}")
+        for warn in report.get("warnings", ()):
+            lines.append(f"WARNING: {warn}")
+        _emit_text("\n".join(lines) + "\n")
     return 0
 
 
