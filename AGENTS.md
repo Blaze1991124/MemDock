@@ -52,7 +52,7 @@ uv run --no-sync pytest -v
 uv run pytest tests/test_repo_hygiene.py tests/test_bundled_sync.py -v
 ```
 
-- **CI matrix** (`.github/workflows/ci.yml`): `ubuntu-latest` × Python `3.11`/`3.12`/`3.13`, plus `windows-latest` and `macos-latest` × Python `3.12`, with `PYTHONUTF8=1`.
+- **CI matrix** (`.github/workflows/ci.yml`): `ubuntu-latest` × Python `3.11`/`3.12`/`3.13`, plus `windows-latest` × Python `3.12`, with `PYTHONUTF8=1`.
 - Keep changes tested in isolated `tmp_path` sandboxes; never touch a real `~/.memdock` directory during tests.
 
 ## Doc Sync Checklist

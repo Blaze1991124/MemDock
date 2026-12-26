@@ -467,6 +467,10 @@ def test_templates_valid_json_and_toml() -> None:
         TEMPLATES_DIR / "curation-plugin" / "mcp_config.json",
         TEMPLATES_DIR / "curation-plugin" / "hooks.json",
         TEMPLATES_DIR / "curation-plugin" / "rules" / "AGENTS.md",
+        TEMPLATES_DIR / "hub-plugin" / "plugin.json",
+        TEMPLATES_DIR / "hub-plugin" / "mcp_config.json",
+        TEMPLATES_DIR / "hub-plugin" / "hooks.json",
+        TEMPLATES_DIR / "hub-plugin" / "rules" / "AGENTS.md",
         TEMPLATES_DIR / "guards" / "work_l0_guard.py",
     ]
     for path in expected_files:
@@ -479,7 +483,7 @@ def test_templates_valid_json_and_toml() -> None:
 
     # Parse every JSON file under templates/.
     json_files = sorted(TEMPLATES_DIR.rglob("*.json"))
-    assert len(json_files) >= 6
+    assert len(json_files) >= 9
     parsed_json: dict[Path, Any] = {}
     for jf in json_files:
         parsed_json[jf] = json.loads(jf.read_text(encoding="utf-8"))
@@ -491,6 +495,8 @@ def test_templates_valid_json_and_toml() -> None:
     cfg_data = tomllib.loads(cfg_raw)
     assert cfg_data["read_only"] is True
     assert cfg_data["profile"]["read_only"] is True
+    assert cfg_data["people"]["read_only"] is True
+    assert cfg_data["digest"]["read_only"] is True
     bindings = cfg_data["bindings"]
     assert [b["space_id"] for b in bindings] == ["work", "family", "investing"]
     for b in bindings:
@@ -560,6 +566,32 @@ def test_templates_valid_json_and_toml() -> None:
     assert cjk_re.search(cur_rules) is None
     assert "user_profile" in cur_rules
     assert "diff" in cur_rules.lower()
+
+    # Hub plugin checks.
+    hub_dir = TEMPLATES_DIR / "hub-plugin"
+    assert parsed_json[hub_dir / "plugin.json"] == {"name": "memory-hub-hub"}
+    hub_mcp = parsed_json[hub_dir / "mcp_config.json"]["mcpServers"]["hub"]
+    assert "<MEMDOCK_REPO_PATH>" in hub_mcp["command"]
+    assert "python.exe" in hub_mcp["command"]
+    assert hub_mcp["args"][:2] == ["-m", "memdock.server"]
+    assert hub_mcp["env"] == {"PYTHONUTF8": "1"}
+    assert "--mode" in hub_mcp["args"] and "hub" in hub_mcp["args"]
+    assert "--allowed-spaces" in hub_mcp["args"]
+    assert "<MEMORY_HOME>" in hub_mcp["args"]
+
+    hub_hooks = parsed_json[hub_dir / "hooks.json"]
+    hub_pre = hub_hooks["memory-hub-hub-gate"]["PreToolUse"][0]
+    assert hub_pre["matcher"] == "call_mcp_tool|mem_index|mem_read|mem_write|.*mem_(index|read|write)"
+    assert "mem_write_gate.py" in hub_pre["hooks"][0]["command"]
+    assert "--mode hub" in hub_pre["hooks"][0]["command"]
+    assert '--expected-server "memory-hub-hub_hub"' in hub_pre["hooks"][0]["command"]
+    assert '--write-policy "ask_all"' in hub_pre["hooks"][0]["command"]
+    assert hub_pre["hooks"][0]["timeout"] == 10
+
+    hub_rules = (hub_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+    assert cjk_re.search(hub_rules) is None
+    assert "4-Step Dream Workflow" in hub_rules
+    assert "<space_id>/<card_id>" in hub_rules
 
 
 def test_work_l0_guard_fenced_code_blocks(sandbox_home: SandboxEnv) -> None:

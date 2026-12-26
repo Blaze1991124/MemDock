@@ -14,7 +14,7 @@ body:
     attributes:
       label: MemDock version
       description: Output of `memdock --version`
-      placeholder: "memdock 0.3.2"
+      placeholder: "memdock 0.4.0"
     validations:
       required: true
 

@@ -106,16 +106,16 @@ client = "codex"
 
 ### 2.2 双闸只读保护与外部守卫契约
 
-- 顶层 `read_only` 与目标 `[[bindings]].read_only`（或 `[profile].read_only`）同时为 `false`，且服务启动时满足写审批策略（`--write-policy` 或 `--host-approval-verified`）时，写入才会放行。
+- 顶层 `read_only` 与目标 `[[bindings]].read_only`（或 `[profile].read_only`、`[people].read_only`、`[digest].read_only`；`normal` 模式写 `people/` 另须 `people_access == "read_write"`）同时放行，且服务启动时满足写审批策略（`--write-policy` 或 `--host-approval-verified`）时，写入才会放行。
 - 若配置可选外部守卫 `guard_command`（默认超时 10 秒），服务端调用 `--space-id <id> --space-root <path> --card <path> --action <create|update|delete>`。`delete` 动作会先将卡片移至 `private/trash/` 再调用守卫，因此自定义守卫应在开头显式放行 `if action == "delete": return 0`。
 
 ---
 
-## 3. 安全护栏、溯源与 MCP 协议契约（V1.6）
+## 3. 安全护栏、溯源与 MCP 协议契约（V1.6+）
 
 - **私密判断防外泄护栏（`visibility`）**：卡片支持受管字段 `visibility`，有效值为 `"private"`（默认）或 `"shareable"`（非法值拒绝返回 `INVALID_ARGUMENT`）。`mem_read` 返回体包含 `"visibility"` 字段并在 `DATA_BOUNDARY_NOTICE` 中明确声明私密边界；`mem_index` 维持既有 8 键 `IndexEntry` 契约不变，`profile_hint` 策展不受 `visibility` 阻断。
 - **段落级 `<private>...</private>` 隐私块**：支持嵌套、未闭合 Fail-Closed、围栏代码块忽略；`mem_read` 返回顶层与分章节 `has_private_blocks` 及 `private_line_ranges`；`mem_index` snippet 对 `<private>` 内容与存量凭据自动执行 `[redacted]` 脱敏。
-- **纯标准库写入前密钥扫描（`SECRET_DETECTED`）**：覆盖 AWS / GitHub / GitLab / Anthropic / OpenAI / Google / Slack / Stripe Live / PEM / Bearer & Basic / DB URI 11 类高置信度规则（带占位符防误报）。`mem_write` 与画像写入在落盘前 Fail-Closed 拒绝且零原文回显（代码块与 `<private>` 块内照常扫描，`delete` 放行）。`memdock import` 默认跳过命中文件并输出 `[WARN]`，显式传入 `--allow-secrets` 可放行。
+- **纯标准库写入前密钥扫描（`SECRET_DETECTED`）**：覆盖 AWS / GitHub / GitLab / Anthropic / OpenAI / Google / Slack / Stripe Live / PEM / Bearer & Basic / DB URI 11 类高置信度规则（带占位符防误报）。`mem_write`（覆盖业务空间、`people/` 与 `user/digest/`）与画像写入在落盘前 Fail-Closed 拒绝且零原文回显（代码块与 `<private>` 块内照常扫描，`delete` 放行）。`memdock import` 默认跳过命中文件并输出 `[WARN]`，显式传入 `--allow-secrets` 可放行。
 - **标准 MCP `ToolAnnotations` 与握手 `instructions`**：`mem_index` / `mem_read` 标注只读幂等，`mem_write` 标注非只读且破坏性；服务端在握手阶段下发路径无关的 `instructions`，`mem_write.changes` 提供结构化自描述 schema 与可纠错报错。
 - **正文相对章节行号与 1-hop 关联**：`mem_read` 在 `outline` / `section` / `full` 模式返回 1-based 正文相对 `start_line` / `end_line` 与 `line_count`（空正文为 `0/0`），并复用既有 `same_space_refs`。
 

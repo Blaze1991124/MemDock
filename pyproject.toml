@@ -20,7 +20,11 @@ keywords = [
     "claude-code",
     "cursor",
     "codex",
+    "antigravity",
     "memory",
+    "knowledge-base",
+    "obsidian",
+    "notion",
     "local-first",
     "markdown",
 ]
@@ -45,6 +49,7 @@ Homepage = "https://github.com/littleshell112/MemDock"
 Repository = "https://github.com/littleshell112/MemDock"
 Issues = "https://github.com/littleshell112/MemDock/issues"
 Documentation = "https://github.com/littleshell112/MemDock/blob/main/docs/MANUAL.md"
+Changelog = "https://github.com/littleshell112/MemDock/blob/main/CHANGELOG.md"
 
 [project.scripts]
 memdock = "memdock.cli:main"
