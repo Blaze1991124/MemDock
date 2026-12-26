@@ -243,7 +243,7 @@ def _build_curation_rules_markdown(
             "- 无论何种策略，画像写入始终需要宿主弹窗逐次确认。\n\n"
         )
         return (
-            "# Memory Hub 画像整理会话规则（`profile_curation`）\n\n"
+            "# MemDock 画像整理会话规则（`profile_curation`）\n\n"
             f"{header_zh}"
             "本工作区仅用于用户显式发起的顶层用户画像（`user_profile`）整理会话：\n\n"
             "1. 仅检视本次会话已授权空间的候选偏好片段（`profile_hint`）及现有 `user_profile`；不得试图探测、猜测或读取未授权空间或项目正文。\n"
@@ -1303,6 +1303,35 @@ def bind_curation_workspace(
     for sid in clean_spaces:
         cfg.get_space_binding(sid)
 
+    profile_writable = cfg.is_profile_writable()
+    warnings: list[str] = []
+    next_steps: list[str] = []
+    profile_read_only_warning: str | None = None
+    if not read_only and not profile_writable:
+        blocked_gates: list[str] = []
+        edit_targets: list[str] = []
+        if cfg.read_only:
+            blocked_gates.append("top-level read_only = true")
+            edit_targets.append("top-level read_only = false")
+        if cfg.profile.read_only:
+            blocked_gates.append("[profile].read_only = true")
+            edit_targets.append("[profile].read_only = false")
+        gates_desc = " and ".join(blocked_gates)
+        targets_desc = " and ".join(edit_targets)
+        profile_read_only_warning = (
+            f"config.toml still keeps {gates_desc}; user_profile writes will fail with "
+            "READ_ONLY until both top-level read_only and [profile].read_only are set to false. "
+            "memdock curate does not modify config.toml."
+        )
+        warnings.append(profile_read_only_warning)
+        next_steps.append(
+            f"Edit {mem_home_canon / 'config.toml'} to set {targets_desc} before writing user_profile."
+        )
+    if not read_only and write_policy != "ask_all":
+        warnings.append(
+            f"profile_curation hook always forces explicit host approval (force_ask) even when --write-policy is '{write_policy}'."
+        )
+
     plugin_name = "memory-hub-curation"
     server_key = "curation"
     antigravity_server_name = f"{plugin_name}_{server_key}"
@@ -1392,6 +1421,10 @@ def bind_curation_workspace(
         "read_only": read_only,
         "write_policy": write_policy,
         "plugin_dir": str(plugin_dir),
+        "profile_writable": profile_writable,
+        "profile_read_only_warning": profile_read_only_warning,
+        "warnings": warnings,
+        "next_steps": next_steps,
     }
 
 
@@ -1660,6 +1693,8 @@ def main(argv: list[str] | None = None) -> int:
                 "INFO",
                 f"Configured curation workspace (server={res['server_name']}, spaces={','.join(res['allowed_spaces'])}, policy={res['write_policy']}).",
             )
+            for warning in res.get("warnings", []):
+                _log("WARN", warning)
             if args.json:
                 sys.stdout.buffer.write((json.dumps(res, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
             else:
@@ -1667,6 +1702,10 @@ def main(argv: list[str] | None = None) -> int:
                     f"CURATE: {res['server_name']} spaces={','.join(res['allowed_spaces'])} "
                     f"(read_only={res['read_only']}, write_policy={res['write_policy']})"
                 )
+                for warning in res.get("warnings", []):
+                    print(f"WARN: {warning}")
+                for step in res.get("next_steps", []):
+                    print(f"NEXT: {step}")
             return 0
 
         res = verify_bindings(mem_home)

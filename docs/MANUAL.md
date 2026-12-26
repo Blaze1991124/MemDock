@@ -40,7 +40,7 @@ uv run memdock bench --card-count 154 --repeats 40 --json
 | `memdock init` | 60 秒零配置初始化工作区绑定（自动解析 Git 根目录、`space_id` 与工作区客户端标记；未检测到客户端时返回退出码 `3` 与 `needs_client`；默认 `--storage external --preset general --read-only false --write-policy ask_delete_only --people-access none --lang en`；支持 `--dry-run`、`--link-rules`、`--allow-ephemeral`、`--lang zh`） |
 | `memdock bind` | 兼容 V1.3 保守默认的工作区绑定（默认 `--client antigravity --read-only true --people-access none --lang en`，支持 `--lang zh`） |
 | `memdock hub` | 配置个人总控模式 `mode="hub"`（支持独立总控工作区 `--workspace`、既有项目只读双挂 `--attach`，以及无项目纯聊天全局配置片段 `--global-snippet`） |
-| `memdock curate` | 生成专用 `profile_curation` 画像整理工作区配置（不改 `config.toml`；默认 `--lang en`，支持 `--lang zh`） |
+| `memdock curate` | 生成专用 `profile_curation` 画像整理工作区配置（不改 `config.toml`；若传入 `--read-only false` 但顶层或 `[profile]` 仍为只读，会输出 `[WARN]` 与 `NEXT` 提示；默认 `--lang en`，支持 `--lang zh`） |
 | `memdock verify` | 校验所有已绑定工作区的配置与客户端对齐状态（含附加 Hub 配置一致性） |
 | `memdock doctor` | 离线健康诊断（`config.toml`、读写闸、`FROZEN`、锁文件、`people/` 与 `user/digest/` 计数与重复 ID、回收站/备份计数及客户端对齐） |
 | `memdock overview` | 离线汇总各空间、人脉库与全局摘要状态（可选 `--spaces`、`--write-catalog` 写入只读派生总目录 `<MEMORY_HOME>/user/catalog.md`） |
@@ -201,8 +201,8 @@ uv run memdock curate \
 | `notion` | 目录 | 目标空间 `L1` 或 `L2` | 剥离文件名、frontmatter `title`、首个一级标题及内部相对 `.md` 链接末尾的 Notion 32 位十六进制 ID 后缀，其余复用 `markdown` 管道 |
 | `json` | `.json` / `.jsonl` 文件或目录 | 目标空间 `L1` 或 `L2` | 支持 JSON 对象数组、`{items/memories/records/entries: [...]}`、单对象及 JSONL；识别 `content`/`text`/`memory`/`body`/`note`、`title`/`summary`/`name`、`tags` 与日期字段，缺省标题从正文首行截断生成 |
 | `memory-file` | 单个 `.md` 文件 | 目标空间 `L1` 或 `L2` | 适合 `MEMORY.md` / `CLAUDE.md` 等单文件汇总记忆；按一级或二级标题拆分为独立卡片（`--split-level {1,2}`，默认自动探测：存在 ≥2 个 `#` 时按 H1，否则有 `##` 时按 H2，其余按 H1）；有实质正文的序言生成 `#sec-0` |
-| `people-markdown` | `.md` 文件或目录 | `<MEMORY_HOME>/people/` | 自动跳过模板文件（文件名含 `template`/`模板` 或 `status` 为 `template`/`模板`）与路由索引表（含 `index`/`索引` 且带 Markdown 表格）；支持自由 Markdown 键值对与 frontmatter 映射至 `name`、`aliases`、`org`、`role`、`disambiguation`、`relationship`、`tags`、`status`、`identity_verified_as_of`、`last_contact_at`、`visibility`（默认 `private`）；保留完整正文 |
-| `people-csv` | 单个 `.csv` 文件 | `<MEMORY_HOME>/people/` | 按 `UTF-8-SIG` → `UTF-8` → `GB18030` 顺序自动探测编码；按中英文列名别名映射标准人脉字段，未识别列以 `- **列名**: 值` 形式无损写入正文；空姓名行自动跳过并告警 |
+| `people-markdown` | `.md` 文件或目录 | `<MEMORY_HOME>/people/` | 自动跳过模板文件（文件名含 `template`/`模板` 或 `status` 为 `template`/`模板`）与路由索引表（含 `index`/`索引` 且带 Markdown 表格）；支持自由 Markdown 键值对与 frontmatter 映射至 `name`、`aliases`、`org`、`role`、`disambiguation`、`relationship`、`tags`、`status`、`identity_verified_as_of`、`last_contact_at`、`visibility`（默认 `private`）；`aliases`/`tags` 支持中英文逗号、顿号、分号、斜杠与竖线（`\|`/`｜`）拆分；未显式提供 `status` 且 `identity_verified_as_of` 为纯合法日期时默认设为 `verified`（自由文本抽取的日期保持 `unverified` 并告警，显式状态如 `待确认`/`待核验`/`inactive` 始终保留原义）；保留完整正文 |
+| `people-csv` | 单个 `.csv` 文件 | `<MEMORY_HOME>/people/` | 按 `UTF-8-SIG` → `UTF-8` → `GB18030` 顺序自动探测编码；按中英文列名别名映射标准人脉字段（`aliases`/`tags` 同样支持 `\|`/`｜` 等分隔符）；未提供 `status` 列（或为空）且 `identity_verified_as_of` 为纯合法日期时默认设为 `verified`（显式非空状态如 `待确认`/`待核验`/`unverified`/`inactive` 始终保留）；未识别列以 `- **列名**: 值` 形式无损写入正文；空姓名行自动跳过并告警 |
 | `legacy` | 空目标空间的旧版暂存目录 | 目标空间 `L0`/`L1`/`L2` | 保留 V1.3 一次性空目录暂存契约（拒绝非空目标；**不支持** `--link-people`、`--update-existing`、`--split-level`，传入返回 `INVALID_ARGUMENT` 并提示改用 `--from markdown`） |
 
 > **格式参数护栏**：
@@ -341,7 +341,7 @@ memdock hub --global-snippet --client claude-desktop --lang zh
 - 物理路径强制外置在 `<MEMORY_HOME>/people/p_<8hex>.md`（`private/locks/people.lock` 串行保护），绝不进入任何 `in_repo` 项目仓。
 - **Schema 字段**：
   - 系统受管：`id`（不可变 `^p_[a-f0-9]+$`）、`updated`。
-  - 核心可写：`name`（create 必填；人物卡统一使用 `name`，误传 `title` 将被明确拒绝提示）、`aliases`（昵称/常用称呼/近音误拼列表）、`disambiguation`（同名消歧线索）、`org`、`role`、`relationship`、`status`（`unverified` [默认] | `verified` | `inactive`）、`identity_verified_as_of`、`last_contact_at`、`visibility`（默认 `private`）、`tags`、`body` / `replace`。
+  - 核心可写：`name`（create 必填；人物卡统一使用 `name`，误传 `title` 将被明确拒绝提示）、`aliases`（昵称/常用称呼/近音误拼列表）、`disambiguation`（同名消歧线索）、`org`、`role`、`relationship`、`status`（`unverified` [默认] | `verified` | `inactive`）、`identity_verified_as_of`、`last_contact_at`、`visibility`（默认 `private`）、`tags`、`body` / `replace`。确认身份时应同步传入 `status: "verified"` 与 `identity_verified_as_of: "YYYY-MM-DD"`；若 `mem_write` 仅传入 `identity_verified_as_of` 而未传 `status` 且当前仍为 `unverified`，不会静默篡改状态，而是在返回中附带 `hint` 提醒。
   - 可选扩展：通过 `[people].allowed_extra_fields` 配置白名单（如 `relation_tier`、`our_owner`）。
 - **人/事职责边界**：人物卡只维护身份消歧、协作背景与带来源历史互动；具体项目待办与条款归属项目 `L0`/`L1`，严禁双写。
 

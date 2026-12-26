@@ -561,3 +561,133 @@ def test_gate_fail_closed_alignment_and_profile_curation(
         },
     }
     assert _run_gate(cur_write, curate_args)["decision"] == "force_ask"
+
+
+@pytest.mark.parametrize(
+    ("global_ro", "profile_ro", "write_policy", "expect_profile_warn", "expect_policy_warn"),
+    [
+        (True, True, "ask_all", True, False),
+        (True, False, "ask_all", True, False),
+        (False, True, "auto", True, True),
+        (False, False, "auto", False, True),
+        (False, False, "ask_all", False, False),
+    ],
+)
+def test_curate_warns_on_global_and_profile_read_only_gates(
+    tmp_path: Path,
+    global_ro: bool,
+    profile_ro: bool,
+    write_policy: str,
+    expect_profile_warn: bool,
+    expect_policy_warn: bool,
+) -> None:
+    mem_home = tmp_path / "memory_home"
+    ws_work = tmp_path / "ws_work"
+    ws_cur = tmp_path / "ws_cur"
+    mem_home.mkdir()
+    ws_work.mkdir()
+    ws_cur.mkdir()
+
+    cfg_text = (
+        f"read_only = {'true' if global_ro else 'false'}\n\n"
+        f"[profile]\nread_only = {'true' if profile_ro else 'false'}\n\n"
+        "[[bindings]]\n"
+        f"workspace = {json.dumps(str(ws_work))}\n"
+        'space_id = "work"\n'
+        "read_only = true\n"
+    )
+    (mem_home / "config.toml").write_text(cfg_text, encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "memdock.bind",
+            "curate",
+            "--memory-home",
+            str(mem_home),
+            "--workspace",
+            str(ws_cur),
+            "--allowed-spaces",
+            "work",
+            "--memdock-repo",
+            str(REPO_ROOT),
+            "--read-only",
+            "false",
+            "--write-policy",
+            write_policy,
+            "--lang",
+            "zh",
+            "--json",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    res = json.loads(proc.stdout.decode("utf-8"))
+    stderr = proc.stderr.decode("utf-8")
+
+    # config.toml contract remains strictly read-only (untouched by curate)
+    assert (mem_home / "config.toml").read_text(encoding="utf-8") == cfg_text
+    assert res["profile_writable"] is (not global_ro and not profile_ro)
+
+    if expect_profile_warn:
+        assert res["profile_read_only_warning"] is not None
+        assert "READ_ONLY" in res["profile_read_only_warning"]
+        if global_ro:
+            assert "top-level read_only = true" in res["profile_read_only_warning"]
+        else:
+            assert "top-level read_only = true" not in res["profile_read_only_warning"]
+        if profile_ro:
+            assert "[profile].read_only = true" in res["profile_read_only_warning"]
+        else:
+            assert "[profile].read_only = true" not in res["profile_read_only_warning"]
+        assert res["next_steps"]
+        assert "[WARN]" in stderr
+    else:
+        assert res["profile_read_only_warning"] is None
+        assert res["next_steps"] == []
+
+    if expect_policy_warn:
+        assert any("force_ask" in w for w in res["warnings"])
+        assert "[WARN]" in stderr
+    else:
+        assert not any("force_ask" in w for w in res["warnings"])
+
+    if not expect_profile_warn and not expect_policy_warn:
+        assert res["warnings"] == []
+        assert "[WARN]" not in stderr
+
+    zh_rules = (
+        ws_cur / ".agents" / "plugins" / "memory-hub-curation" / "rules" / "AGENTS.md"
+    ).read_text(encoding="utf-8")
+    assert zh_rules.startswith("# MemDock 画像整理会话规则")
+
+    # Verify non-JSON text mode prints WARN and NEXT lines when blocked
+    if global_ro and profile_ro:
+        text_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "memdock.bind",
+                "curate",
+                "--memory-home",
+                str(mem_home),
+                "--workspace",
+                str(ws_cur),
+                "--allowed-spaces",
+                "work",
+                "--read-only",
+                "false",
+                "--write-policy",
+                "ask_all",
+            ],
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+        assert text_proc.returncode == 0
+        stdout = text_proc.stdout.decode("utf-8")
+        assert "WARN:" in stdout
+        assert "NEXT:" in stdout

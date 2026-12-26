@@ -167,7 +167,7 @@ def _build_changes_schema(mode: str) -> dict[str, Any]:
                 },
                 "identity_verified_as_of": {
                     "type": "string",
-                    "description": "Date person role/identity was last verified (YYYY-MM-DD).",
+                    "description": "Date person role/identity was last verified (YYYY-MM-DD). When confirming identity, also set status='verified'.",
                 },
                 "last_contact_at": {
                     "type": "string",

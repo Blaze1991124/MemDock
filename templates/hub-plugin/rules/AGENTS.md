@@ -17,7 +17,7 @@ This dedicated workspace runs MemDock in personal Hub mode (`mode="hub"`) for cr
 ## People Governance (`people`)
 
 1. **Immutable IDs, aliases, and disambiguation**: Track contacts by immutable `p_<hex>` IDs. Record nicknames and transcription variants in `aliases`, and distinguish homonyms using `disambiguation`, `org`, and `role`.
-2. **Verification date separation**: Record role/identity verification dates in `identity_verified_as_of` (`YYYY-MM-DD`); never substitute system maintenance `updated`.
+2. **Verification status and date**: When confirming a person's role or identity, set both `status: "verified"` and `identity_verified_as_of: "YYYY-MM-DD"`; never substitute system maintenance `updated`.
 3. **Decouple people from project todos**: Store identity, collaboration context, and sourced interaction history on people cards only—never duplicate active project todos or approval states into people cards. Do not silently create empty cards for casually mentioned names.
 
 ## 4-Step Dream Workflow

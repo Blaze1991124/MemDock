@@ -2058,5 +2058,168 @@ def test_cli_import_strict_format_guards_reject_invalid_combinations(
     assert ErrorCode.INVALID_ARGUMENT.value in err
 
 
+def test_people_pipe_split_aliases_tags_and_link_people(tmp_path: Path) -> None:
+    from memdock.importers import (
+        _parse_people_multi_value,
+        import_memory_file,
+        import_people_source,
+    )
+    from memdock.people import load_person_card
+
+    assert _parse_people_multi_value("老张|Zhang San") == ["老张", "Zhang San"]
+    assert _parse_people_multi_value("老张｜Zhang San") == ["老张", "Zhang San"]
+
+    home = tmp_path / "memory_home"
+    pdir = home / "people"
+
+    csv_path = tmp_path / "pipe_people.csv"
+    csv_path.write_text(
+        "name,aliases,tags,identity_verified_as_of\r\n"
+        "张三,老张|Zhang San,核心｜架构,2026-12-26\r\n",
+        encoding="utf-8",
+    )
+    csv_res = import_people_source(
+        fmt="people-csv",
+        source_path=csv_path,
+        memory_home=home,
+    )
+    zhang = load_person_card(pdir, pdir / csv_res["imported_files"][0])
+    assert zhang.aliases == ("老张", "Zhang San")
+    assert zhang.tags == ("核心", "架构")
+    assert zhang.status == "verified"
+    assert zhang.identity_verified_as_of == "2026-12-26"
+
+    md_path = tmp_path / "li_si.md"
+    md_path.write_text(
+        "# 李四\n\n"
+        "- aliases: 老李｜Li Si\n"
+        "- tags: 产品|战略\n"
+        "- identity_verified_as_of: 2026-12-20\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    md_res = import_people_source(
+        fmt="people-markdown",
+        source_path=md_path,
+        memory_home=home,
+    )
+    li = load_person_card(pdir, pdir / md_res["imported_files"][0])
+    assert li.aliases == ("老李", "Li Si")
+    assert li.tags == ("产品", "战略")
+    assert li.status == "verified"
+    assert li.identity_verified_as_of == "2026-12-20"
+
+    # Both pipe-split aliases resolve independently via --link-people
+    mem_file = tmp_path / "MEMORY.md"
+    mem_file.write_text(
+        "# Meeting One\n\nSynced with [[老张]].\n\n"
+        "# Meeting Two\n\nReviewed with [[Zhang San]].\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    space_root = home / "spaces" / "work"
+    imp_res = import_memory_file(
+        source_path=mem_file,
+        target_space_root=space_root,
+        memory_home=home,
+        space_id="work",
+        target_layer="L1",
+        link_people=True,
+    )
+    assert imp_res["imported_count"] == 2
+    assert imp_res["linked_people_count"] == 2
+    assert imp_res["ambiguous_people_links"] == []
+    for rel in imp_res["imported_files"]:
+        card_text = (space_root / rel).read_text(encoding="utf-8")
+        assert zhang.id in card_text
+
+
+def test_people_import_status_inference_respects_placeholders_and_prose_dates(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from memdock.importers import import_people_source
+    from memdock.overview import build_overview, run_dream_audit
+    from memdock.people import load_person_card
+
+    home = tmp_path / "memory_home"
+    home.mkdir()
+    (home / "config.toml").write_text(
+        "read_only = true\nbindings = []\n\n[profile]\nread_only = true\n",
+        encoding="utf-8",
+    )
+    pdir = home / "people"
+
+    csv_path = tmp_path / "status_cases.csv"
+    csv_path.write_text(
+        "name,status,identity_verified_as_of\r\n"
+        "VerifiedAuto,,2026-12-26\r\n"
+        "PlaceholderKeep,待确认,2026-12-26\r\n"
+        "InactiveKeep,inactive,2026-12-26\r\n",
+        encoding="utf-8",
+    )
+    csv_res = import_people_source(
+        fmt="people-csv",
+        source_path=csv_path,
+        memory_home=home,
+    )
+    assert csv_res["imported_count"] == 3
+    by_name = {
+        c.name: c
+        for c in (load_person_card(pdir, pdir / f) for f in csv_res["imported_files"])
+    }
+    assert by_name["VerifiedAuto"].status == "verified"
+    assert by_name["PlaceholderKeep"].status == "unverified"
+    assert by_name["InactiveKeep"].status == "inactive"
+
+    md_dir = tmp_path / "md_cases"
+    md_dir.mkdir()
+    (md_dir / "fm_placeholder.md").write_text(
+        "---\nname: FmPlaceholder\nstatus: 待核验\nidentity_verified_as_of: 2026-12-26\n---\nBody\n",
+        encoding="utf-8",
+    )
+    (md_dir / "bullet_placeholder.md").write_text(
+        "# BulletPlaceholder\n\n- 状态：待确认\n- 身份核验日期：2026-12-26\n",
+        encoding="utf-8",
+    )
+    (md_dir / "prose_date.md").write_text(
+        "# ProseDate\n\n- 身份依据与确认日期：似乎是 2026-11-15，待确认\n",
+        encoding="utf-8",
+    )
+    (md_dir / "fm_verified.md").write_text(
+        "---\nname: FmVerified\nidentity_verified_as_of: 2026-11-15\n---\nBody\n",
+        encoding="utf-8",
+    )
+    md_res = import_people_source(
+        fmt="people-markdown",
+        source_path=md_dir,
+        memory_home=home,
+    )
+    err = capsys.readouterr().err
+    assert md_res["imported_count"] == 4
+    assert any("prose_date.md" in w and "free text" in w for w in md_res["warnings"])
+    assert "[WARN]" in err
+
+    md_by_name = {
+        c.name: c
+        for c in (load_person_card(pdir, pdir / f) for f in md_res["imported_files"])
+    }
+    assert md_by_name["FmPlaceholder"].status == "unverified"
+    assert md_by_name["BulletPlaceholder"].status == "unverified"
+    assert md_by_name["ProseDate"].status == "unverified"
+    assert md_by_name["ProseDate"].identity_verified_as_of == "2026-11-15"
+    assert md_by_name["FmVerified"].status == "verified"
+
+    ov = build_overview(home)
+    assert ov["people"] == {"total": 7, "verified": 2, "unverified": 4, "inactive": 1}
+    audit = run_dream_audit(home, since="2026-11-01")
+    assert sorted(p["name"] for p in audit["unverified_people"]) == [
+        "BulletPlaceholder",
+        "FmPlaceholder",
+        "PlaceholderKeep",
+        "ProseDate",
+    ]
+
+
 
 

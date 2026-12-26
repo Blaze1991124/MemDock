@@ -1367,3 +1367,115 @@ def test_read_digest_modes_budget_and_tolerance(
     with pytest.raises(MemDockError) as exc_nf:
         store.read_digest("d_99999999")
     assert exc_nf.value.code == ErrorCode.NOT_FOUND
+
+
+def test_people_verification_hint_rules_and_schema(tmp_path: Path) -> None:
+    from memdock.adapters import build_hub_rules_markdown
+    from memdock.overview import run_dream_audit
+    from memdock.server import _build_tool_definitions
+
+    cfg = _make_config(tmp_path)
+    (cfg.memory_home / "config.toml").write_text(
+        "read_only = false\nbindings = []\n\n[profile]\nread_only = true\n\n[people]\nread_only = false\n",
+        encoding="utf-8",
+    )
+    store = PeopleStore(cfg, host_approval_verified=True)
+    pdir = cfg.memory_home / "people"
+
+    # create with identity_verified_as_of and omitted status -> stays unverified + hint
+    created = store.write_person(
+        "create",
+        changes={"name": "Demo Ver", "identity_verified_as_of": "2026-12-01"},
+        summary="Create contact",
+        evidence="Mentioned in meeting.",
+    )
+    assert "hint" in created
+    assert "status='verified'" in created["hint"]
+    assert load_person_card(pdir, pdir / f"{created['id']}.md").status == "unverified"
+
+    # update with identity_verified_as_of on unverified card -> stays unverified + hint
+    updated_no_status = store.write_person(
+        "update",
+        person_id=created["id"],
+        base_version=created["version"],
+        changes={"identity_verified_as_of": "2026-12-26"},
+        summary="Set verification date",
+        evidence="Checked org chart.",
+    )
+    assert "hint" in updated_no_status
+    assert load_person_card(pdir, pdir / f"{created['id']}.md").status == "unverified"
+    assert len(run_dream_audit(cfg.memory_home, since="2026-12-01")["unverified_people"]) == 1
+
+    # unchanged update with same date still emits hint
+    unchanged = store.write_person(
+        "update",
+        person_id=created["id"],
+        base_version=updated_no_status["version"],
+        changes={"identity_verified_as_of": "2026-12-26"},
+        summary="Repeat date",
+        evidence="Checked again.",
+    )
+    assert unchanged["status"] == "unchanged"
+    assert "hint" in unchanged
+
+    # explicit status='unverified' suppresses hint
+    explicit_unver = store.write_person(
+        "update",
+        person_id=created["id"],
+        base_version=updated_no_status["version"],
+        changes={"identity_verified_as_of": "2026-12-26", "status": "unverified"},
+        summary="Explicit pending",
+        evidence="Pending confirmation.",
+    )
+    assert "hint" not in explicit_unver
+
+    # explicit status='verified' clears hint and removes card from unverified_people
+    verified = store.write_person(
+        "update",
+        person_id=created["id"],
+        base_version=updated_no_status["version"],
+        changes={"identity_verified_as_of": "2026-12-26", "status": "verified"},
+        summary="Confirm identity",
+        evidence="Confirmed directly.",
+    )
+    assert "hint" not in verified
+    assert load_person_card(pdir, pdir / f"{created['id']}.md").status == "verified"
+    assert run_dream_audit(cfg.memory_home, since="2026-12-01")["unverified_people"] == []
+
+    # inactive card does not receive unverified hint
+    inactive = store.write_person(
+        "create",
+        changes={"name": "Demo Inactive", "status": "inactive"},
+        summary="Create inactive",
+        evidence="Historical contact.",
+    )
+    inactive_upd = store.write_person(
+        "update",
+        person_id=inactive["id"],
+        base_version=inactive["version"],
+        changes={"identity_verified_as_of": "2026-12-26"},
+        summary="Add historical date",
+        evidence="Archive note.",
+    )
+    assert "hint" not in inactive_upd
+    assert load_person_card(pdir, pdir / f"{inactive['id']}.md").status == "inactive"
+
+    # Rules (ZH/EN), template, and hub schema stay aligned
+    rules_zh = build_hub_rules_markdown(server_name="memdock-hub", lang="zh")
+    rules_en = build_hub_rules_markdown(server_name="memdock-hub", lang="en")
+    tpl_en = (
+        Path(__file__).resolve().parent.parent
+        / "templates"
+        / "hub-plugin"
+        / "rules"
+        / "AGENTS.md"
+    ).read_text(encoding="utf-8")
+    assert 'status: "verified"' in rules_zh
+    assert 'status: "verified"' in rules_en
+    assert 'status: "verified"' in tpl_en
+
+    hub_write = next(t for t in _build_tool_definitions("hub") if t.name == "mem_write")
+    date_desc = hub_write.input_schema["properties"]["changes"]["properties"][
+        "identity_verified_as_of"
+    ]["description"]
+    assert "status='verified'" in date_desc

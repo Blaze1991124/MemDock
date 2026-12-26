@@ -71,7 +71,7 @@ _JSON_CONTENT_KEYS: tuple[str, ...] = ("content", "text", "memory", "body", "not
 _JSON_TITLE_KEYS: tuple[str, ...] = ("title", "summary", "name")
 _JSON_ALLOWED_SUFFIXES: frozenset[str] = frozenset({".json", ".jsonl"})
 _PEOPLE_FORMATS: frozenset[str] = frozenset({"people-markdown", "people-csv"})
-_PEOPLE_ALIAS_SPLIT_RE = re.compile(r"[,，、;/；]+")
+_PEOPLE_ALIAS_SPLIT_RE = re.compile(r"[,，、;/；|｜]+")
 _PEOPLE_ROUTING_TABLE_RE = re.compile(r"\|[ \t]*:?-{3,}:?[ \t]*\|")
 _PEOPLE_EMBEDDED_DATE_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
 _PEOPLE_BULLET_KV_RE = re.compile(
@@ -1662,6 +1662,57 @@ def _normalize_people_status(value: Any) -> str:
     return "unverified"
 
 
+def _resolve_people_import_status(
+    raw_status: Any,
+    raw_verified_date: Any,
+    parsed_verified_date: str | None,
+    *,
+    source_key: str,
+    warnings: list[str],
+) -> str:
+    """Resolve imported person status without masking explicit placeholders or prose dates."""
+    has_explicit_status = (
+        raw_status is not None
+        and not isinstance(raw_status, bool)
+        and bool(str(raw_status).strip())
+    )
+    if has_explicit_status:
+        return _normalize_people_status(raw_status)
+    if parsed_verified_date is None:
+        return "unverified"
+    if _normalize_iso_date(raw_verified_date) is not None:
+        _log(
+            "INFO",
+            f"{source_key}: defaulted status='verified' from standalone identity_verified_as_of={parsed_verified_date}.",
+        )
+        return "verified"
+    msg = (
+        f"{source_key}: extracted identity_verified_as_of={parsed_verified_date} from free text "
+        "without explicit status; kept status='unverified' (set status='verified' after review)."
+    )
+    warnings.append(msg)
+    _log("WARN", msg)
+    return "unverified"
+
+
+def _lookup_people_raw_status(fm: dict[str, Any]) -> Any:
+    """Return raw frontmatter status if non-empty, preserving placeholders like 待确认/待核验."""
+    if "status" in fm and fm["status"] is not None and not isinstance(fm["status"], bool):
+        text = str(fm["status"]).strip()
+        if text:
+            return text
+    for raw_key, raw_val in fm.items():
+        if not isinstance(raw_key, str) or raw_val is None or isinstance(raw_val, bool):
+            continue
+        norm_key = " ".join(raw_key.strip().lower().split())
+        if _PEOPLE_MD_KEY_MAP.get(norm_key) != "status":
+            continue
+        text = str(raw_val).strip()
+        if text:
+            return text
+    return None
+
+
 def _normalize_people_visibility(value: Any) -> str:
     cleaned = _clean_import_str(value)
     if cleaned is not None and cleaned.lower() == "shareable":
@@ -1709,7 +1760,10 @@ def _extract_people_bullets(body: str) -> dict[str, str]:
         if canonical is None or canonical in extracted:
             continue
         raw_val = match.group(2).strip()
-        if not _is_people_placeholder(raw_val):
+        if canonical == "status":
+            if raw_val:
+                extracted[canonical] = raw_val
+        elif not _is_people_placeholder(raw_val):
             extracted[canonical] = raw_val
     return extracted
 
@@ -1844,14 +1898,26 @@ def _collect_people_markdown_items(
             _lookup_people_fm(fm, "relationship")
         ) or _clean_people_scalar(bullets.get("relationship"))
 
-        raw_status = _lookup_people_fm(fm, "status")
+        raw_status = _lookup_people_raw_status(fm)
         if raw_status is None:
             raw_status = bullets.get("status")
-        status = _normalize_people_status(raw_status)
 
-        identity_verified_as_of = _extract_people_date(
-            _lookup_people_fm(fm, "identity_verified_as_of")
-        ) or _extract_people_date(bullets.get("identity_verified_as_of"))
+        raw_verified_fm = _lookup_people_fm(fm, "identity_verified_as_of")
+        parsed_verified_fm = _extract_people_date(raw_verified_fm)
+        if parsed_verified_fm is not None:
+            raw_verified_val: Any = raw_verified_fm
+            identity_verified_as_of = parsed_verified_fm
+        else:
+            raw_verified_val = bullets.get("identity_verified_as_of")
+            identity_verified_as_of = _extract_people_date(raw_verified_val)
+
+        status = _resolve_people_import_status(
+            raw_status,
+            raw_verified_val,
+            identity_verified_as_of,
+            source_key=source_key,
+            warnings=warnings,
+        )
         last_contact_at = _extract_people_date(
             _lookup_people_fm(fm, "last_contact_at")
         ) or _extract_people_date(bullets.get("last_contact_at"))
@@ -2013,6 +2079,16 @@ def _collect_people_csv_items(
             body_sections.append("\n".join(unknown_lines))
         body = ("\n\n".join(body_sections) + "\n") if body_sections else ""
 
+        raw_verified_val = mapped_scalars.get("identity_verified_as_of")
+        identity_verified_as_of = _extract_people_date(raw_verified_val)
+        status = _resolve_people_import_status(
+            mapped_scalars.get("status"),
+            raw_verified_val,
+            identity_verified_as_of,
+            source_key=source_key,
+            warnings=warnings,
+        )
+
         items.append(
             _PeopleImportItem(
                 source_key=source_key,
@@ -2027,10 +2103,8 @@ def _collect_people_csv_items(
                 role=_clean_people_scalar(mapped_scalars.get("role")),
                 relationship=_clean_people_scalar(mapped_scalars.get("relationship")),
                 tags=mapped_tags,
-                status=_normalize_people_status(mapped_scalars.get("status")),
-                identity_verified_as_of=_extract_people_date(
-                    mapped_scalars.get("identity_verified_as_of")
-                ),
+                status=status,
+                identity_verified_as_of=identity_verified_as_of,
                 last_contact_at=_extract_people_date(
                     mapped_scalars.get("last_contact_at")
                 ),

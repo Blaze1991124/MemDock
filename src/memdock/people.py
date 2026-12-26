@@ -1345,12 +1345,35 @@ class PeopleStore:
             post_verify=lambda p: self._verify_written_person(pdir, p),
         )
         self.invalidate()
-        return {
+        result: dict[str, Any] = {
             "status": "created",
             "id": new_id,
             "layer": "people",
             "version": compute_version(new_bytes),
         }
+        hint = self._maybe_verification_hint(
+            changes, meta_updates, str(frontmatter["status"])
+        )
+        if hint is not None:
+            result["hint"] = hint
+        return result
+
+    @staticmethod
+    def _maybe_verification_hint(
+        changes: dict[str, Any],
+        meta_updates: dict[str, Any],
+        effective_status: str,
+    ) -> str | None:
+        if (
+            "identity_verified_as_of" in meta_updates
+            and changes.get("status") is None
+            and effective_status == "unverified"
+        ):
+            return (
+                "Person status is still 'unverified'; pass status='verified' "
+                "if identity is confirmed."
+            )
+        return None
 
     def _handle_update(
         self,
@@ -1429,13 +1452,19 @@ class PeopleStore:
             remove_keys=remove_keys or None,
         ).encode("utf-8")
 
+        effective_status = str(meta_updates.get("status", card.status))
+        hint = self._maybe_verification_hint(changes, meta_updates, effective_status)
+
         if candidate_bytes == orig_bytes:
-            return {
+            unchanged_result: dict[str, Any] = {
                 "status": "unchanged",
                 "id": card.id,
                 "layer": "people",
                 "version": card.version,
             }
+            if hint is not None:
+                unchanged_result["hint"] = hint
+            return unchanged_result
 
         updates_with_ts = dict(meta_updates)
         updates_with_ts["updated"] = date.today().isoformat()
@@ -1462,12 +1491,15 @@ class PeopleStore:
             post_verify=lambda p: self._verify_written_person(pdir, p),
         )
         self.invalidate()
-        return {
+        updated_result: dict[str, Any] = {
             "status": "updated",
             "id": card.id,
             "layer": "people",
             "version": compute_version(final_bytes),
         }
+        if hint is not None:
+            updated_result["hint"] = hint
+        return updated_result
 
     def _handle_delete(
         self,
