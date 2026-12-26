@@ -66,7 +66,11 @@ uv --version
 Run:
 
 ```bash
-uv tool install git+https://github.com/littleshell112/MemDock
+# Recommended: install from PyPI
+uv tool install memdock
+
+# Fallback: install directly from GitHub
+# uv tool install git+https://github.com/littleshell112/MemDock
 ```
 
 - If already installed, upgrade with `uv tool upgrade memdock`.
@@ -96,8 +100,10 @@ memdock init --json
 - Only ask about optional flags when the user explicitly requests them:
   - `--storage in-repo` (store cards inside `<workspace>/.memdock/` to sync with a private repo)
   - `--preset work-projects|personal-life|investing` (default is `general`)
+  - `--people-access read_only|read_write` (grant access to external `~/.memdock/people/`; default is `none`)
   - `--read-only true` (start strictly read-only)
   - `--link-rules` (append an idempotent reference block into `AGENTS.md` / `CLAUDE.md`; off by default)
+- For cross-space personal memory (`mode="hub"`), use `memdock hub --workspace <dir> --client <name>` (standalone), `memdock hub --attach --workspace <project>` (attached read-only Hub), or `memdock hub --global-snippet --client <name>` (non-project global chat snippet; never touches global client files).
 - Re-running `memdock init --json` on an already-bound workspace is idempotent (`"status": "already_bound"`, exit code `0`).
 
 ### 5. Self-Check

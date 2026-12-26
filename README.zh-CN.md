@@ -24,7 +24,9 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="#架构概览">架构概览</a> ·
   <a href="#对比">对比</a> ·
-  <a href="#客户端接入">客户端接入</a>
+  <a href="#客户端接入">客户端接入</a> ·
+  <a href="#导入已有笔记多源数据与联系人">多源导入</a> ·
+  <a href="#个人总控模式人脉库与全局摘要">总控与人脉</a>
 </p>
 
 <p>
@@ -74,7 +76,7 @@ memdock doctor --json
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-zh-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-zh-light.png">
-    <img alt="MemDock 架构图：AI 客户端通过仅 3 个工具的 stdio MCP 连接 MemDock Server，经 11 类标准库写入前密钥扫描与 FileLock 原子提交护栏落盘至 external 或 in_repo 存储；运行态始终外置，忽略规则仅写入 .git/info/exclude。" src="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-zh-light.png" width="900">
+    <img alt="MemDock V1.7 架构图：AI 客户端与非项目纯聊天（mode=hub）通过仅 3 个工具的 stdio MCP 连接带 SessionCapabilities 权限边界的 MemDock Server，经 11 类标准库写入前密钥扫描与 FileLock 原子提交护栏落盘至 external 或 in_repo 存储；people/、user/{profile,digest,catalog} 与 private/{locks,backups,trash} 始终外置，忽略规则仅写入 .git/info/exclude。" src="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-zh-light.png" width="900">
   </picture>
 </p>
 
@@ -118,7 +120,7 @@ memdock doctor --json
 
 ## 客户端接入
 
-> 生成的工作区规则文件默认使用英文（`--lang en`）；在 `memdock init`、`memdock bind` 或 `memdock curate` 中传入 `--lang zh` 即可生成中文规则文件。
+> 生成的工作区规则文件默认使用英文（`--lang en`）；在 `memdock init`、`memdock bind`、`memdock hub` 或 `memdock curate` 中传入 `--lang zh` 即可生成中文规则文件。
 >
 > **数据目录解析优先级**：`--memory-home` > `MEMDOCK_HOME` > `MEMORY_HOME` > `~/.memdock`。
 >

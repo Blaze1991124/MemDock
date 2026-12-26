@@ -24,7 +24,9 @@
   <a href="#quickstart">Quickstart</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#compare">Compare</a> ·
-  <a href="#clients">Clients</a>
+  <a href="#clients">Clients</a> ·
+  <a href="#import-existing-notes-multi-source-exports--contacts">Import</a> ·
+  <a href="#personal-hub-mode-people-store--global-digest">Hub &amp; People</a>
 </p>
 
 <p>
@@ -75,7 +77,7 @@ memdock doctor --json
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-light.png">
-    <img alt="MemDock architecture: AI clients connect via stdio MCP (3 tools) to MemDock Server, passing through an 11-rule fail-closed pre-write secret scanner and FileLock commit gate into external or in_repo Markdown storage, with runtime state always externalized and repo-local ignores isolated in .git/info/exclude." src="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-light.png" width="900">
+    <img alt="MemDock V1.7 architecture: AI clients and global chat (mode=hub) connect via stdio MCP (3 tools) to MemDock Server with SessionCapabilities, passing through an 11-rule fail-closed pre-write secret scanner and FileLock atomic commit gate into external or in_repo Markdown storage, with people/, user/{profile,digest,catalog}, and private/{locks,backups,trash} always externalized and repo-local ignores isolated in .git/info/exclude." src="https://raw.githubusercontent.com/littleshell112/MemDock/main/docs/assets/architecture-light.png" width="900">
   </picture>
 </p>
 
@@ -119,7 +121,7 @@ memdock doctor --json
 
 ## Clients
 
-> Generated rule files default to English (`--lang en`). Pass `--lang zh` to `memdock init`, `memdock bind`, or `memdock curate` to generate Chinese rule files.
+> Generated rule files default to English (`--lang en`). Pass `--lang zh` to `memdock init`, `memdock bind`, `memdock hub`, or `memdock curate` to generate Chinese rule files.
 >
 > **Memory Home precedence**: `--memory-home` > `MEMDOCK_HOME` > `MEMORY_HOME` > `~/.memdock`.
 >

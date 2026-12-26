@@ -181,7 +181,7 @@ uv run memdock curate \
   --json
 ```
 
-> **规则文件语言**：`memdock init` / `memdock bind` / `memdock curate` 生成的工作区规则文件默认使用英文（`--lang en`）；传 `--lang zh` 可输出中文规则。
+> **规则文件语言**：`memdock init` / `memdock bind` / `memdock hub` / `memdock curate` 生成的工作区规则文件默认使用英文（`--lang en`）；传 `--lang zh` 可输出中文规则。
 >
 > **非 Antigravity 宿主审批说明**：Codex CLI、Claude Code、Cursor、Claude Desktop 由宿主原生 MCP 工具确认机制 + MemDock 服务端的 `private/backups/` 写前快照、`private/trash/` 可恢复回收站与 `base_version` 乐观锁共同兜底。
 

@@ -57,10 +57,12 @@ uv run pytest tests/test_repo_hygiene.py tests/test_bundled_sync.py -v
 
 ## Doc Sync Checklist
 
-When changing CLI flags, exit codes, default behaviors, config fields, MCP tool schemas, or safety rules, review and update:
+Whenever changing architecture, core workflows, CLI flags, exit codes, default behaviors, config fields, MCP tool schemas, or safety rules, update all affected public documentation and visual diagrams **in the same commit / before pushing to `main`** so GitHub and PyPI never drift from the codebase:
 
-- `README.md` / `README.zh-CN.md` (English homepage & Chinese mirror, quickstart, CLI examples)
-- `docs/MANUAL.md` (full operator manual & exit codes)
-- `docs/INSTALL_FOR_AGENTS.md` (agent installation runbook)
+- `README.md` / `README.zh-CN.md` (English homepage & Chinese mirror, quickstart, anchors, CLI examples, `<img alt>` descriptions)
+- `docs/assets/architecture-{light,dark}.png` & `docs/assets/architecture-zh-{light,dark}.png` (regenerate and visually verify all 4 EN/ZH light/dark architecture & flow diagrams whenever architecture, storage boundaries, MCP modes, or guardrails change)
+- `docs/MANUAL.md` (full operator manual, workflows, & exit codes)
+- `docs/INSTALL_FOR_AGENTS.md` (agent installation & binding runbook)
+- `SECURITY.md` & `CONTRIBUTING.md` (supported version line, security model boundaries, core invariants, PR checklist)
 - `templates/` (when rule text, hook behavior, or plugin layout changes)
-- `docs/ACCEPTANCE_REPORT.md` and `pyproject.toml` (for versioned releases)
+- `CHANGELOG.md`, `docs/ACCEPTANCE_REPORT.md`, and `pyproject.toml` (for versioned releases)

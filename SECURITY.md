@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.3.x` | Yes |
-| `< 0.3.0` | No |
+| `0.4.x` | Yes |
+| `< 0.4.0` | No |
 
 ## Reporting a Vulnerability
 
@@ -23,10 +23,10 @@ You can expect an acknowledgment within 7 days and coordinated disclosure once a
 
 MemDock is a local-first stdio MCP server built around explicit safety invariants:
 
-- **Minimal MCP surface**: Exposes exactly 3 tools (`mem_index`, `mem_read`, `mem_write`). Operational commands (`doctor`, `verify`, `trash`, `backups`, `unlock`, `unfreeze`) stay strictly offline in the human CLI.
-- **Fail-closed pre-write secret scanning**: High-confidence credential patterns across 11 pure-stdlib rules are rejected with `SECRET_DETECTED` before any disk write or backup, with zero matched secret echo (including inside code blocks and `<private>` tags).
-- **Privacy boundaries**: Cards default to `visibility: private`. Paragraph-level `<private>...</private>` blocks trigger anti-leak notices in `mem_read` and redaction in `mem_index` snippets.
-- **Externalized runtime state**: `private/{locks,backups,trash}` and `user/profile.md` always live under `<MEMORY_HOME>` (default `~/.memdock`), even in `in_repo` mode.
+- **Minimal MCP surface**: Exposes exactly 3 tools (`mem_index`, `mem_read`, `mem_write`). Operational commands (`overview`, `dream-audit`, `import`, `doctor`, `verify`, `trash`, `backups`, `unlock`, `unfreeze`) stay strictly offline in the human CLI.
+- **Fail-closed pre-write secret scanning**: High-confidence credential patterns across 11 pure-stdlib rules are rejected with `SECRET_DETECTED` before any disk write or backup across business spaces, `people/`, and `user/digest/`, with zero matched secret echo (including inside code blocks and `<private>` tags).
+- **Session capability & isolation boundaries**: `SessionCapabilities` enforces per-mode (`normal`, `hub`, `profile_curation`) space and entity permissions. In `normal` mode, `people/` access defaults to `none` and `related_cards` backlinks never leak unauthorized spaces. Cards default to `visibility: private`, and paragraph-level `<private>...</private>` blocks trigger anti-leak notices in `mem_read` and redaction in `mem_index` snippets.
+- **Externalized global & runtime state**: `private/{locks,backups,trash}`, `people/`, and `user/{profile.md,digest/,catalog.md}` always live under `<MEMORY_HOME>` (default `~/.memdock`), even in `in_repo` mode.
 - **Write safety**: Double-gate `read_only` checks in `config.toml`, optimistic `base_version` locking, pre-write snapshots (`private/backups/`), and recoverable soft-delete trash (`private/trash/`).
 - **Workspace hygiene**: MemDock never modifies `.gitignore` or global client configs; repo-local ignore entries are managed solely inside `# >>> memdock managed >>>` in `.git/info/exclude`.
 
