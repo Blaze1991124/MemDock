@@ -110,3 +110,21 @@
 | **双语 README Hero 与 PyPI 兼容** | 居中 Hero + 深浅色 SVG Logo + 单行 6 徽章 + 锚点导航 + `demo.gif`；移除 Mermaid 改为 2x PNG 架构图（EN/ZH 深浅色共 4 张）；全部链接与图片改为绝对 URL；次要客户端与运维恢复命令 `<details>` 折叠 | **通过**：33×2 URL 零相对路径/零缺失；`readme-renderer` GFM 模拟渲染通过（保留全部 9 张图、4 组折叠与 10 个代码块）；上线资源全部 HTTP 200 |
 | **CI 配置优化** | `paths-ignore`、`permissions: contents: read`、仅 PR 取消并发运行、5 组合精简矩阵 | **通过**：`pyyaml` 校验通过，GitHub Actions 实测生成精确 5 矩阵任务 |
 | **社区规范与打包元数据** | `CODE_OF_CONDUCT.md`（Contributor Covenant v2.1，对齐 `SECURITY.md` 私有上报）、`.github/ISSUE_TEMPLATE/config.yml`（引流至 Discussions，`has_discussions=True`）、`pyproject.toml` 新增 Python 3.13 classifier | **通过**：`pyyaml`、`twine check`、`tests/test_repo_hygiene.py`、`tests/test_v16_features.py` |
+
+---
+
+## 7. `0.4.0`（V1.7）个人总控、全局摘要、人脉管理与多源导入验收记录
+
+- **日期**：2026-12-26
+- **版本**：`0.4.0`（V1.7 M1 + M2；运行期依赖保持仅 `mcp>=2.4.0,<3`；零新增第三方依赖）
+- **交付范围**：完整落地 [V1.7 设计规范](superpowers/specs/2026-12-25-v1-7-hub-people-dream-import-design.md) 的两大里程碑——M1（`SessionCapabilities`、`mode="hub"`、外置 `people/` 隔离反链、`user/digest/`、离线 `overview` / `dream-audit`、`admin` 恢复对齐与 Antigravity 钩子加固）与 M2（`notion`/`json`/`memory-file`/`people-markdown`/`people-csv` 多源只读导入、`--link-people` 确定性挂载、源指纹幂等增量同步与跨层原地 `--update-existing` 写前备份回滚）。
+- **全量回归**：`uv run --no-sync pytest -v` → **235 passed**（0 failed；原有 141 项全量回归 + 新增 94 项 V1.7 测试全绿）；`tests/test_repo_hygiene.py` 与 `tests/test_bundled_sync.py` 4/4 PASSED。
+
+| 里程碑 / 模块 | 验证用例 | 核心验收结论 |
+| --- | --- | --- |
+| **M1：配置扩展与 `SessionCapabilities`** | `tests/test_v17_config_and_capabilities.py` | `[people]`/`[digest]`/`people_access`/`hub_clients*` 100% 向后兼容；`in_repo` 禁止与 `people/` 重叠；`SessionCapabilities` 与 `parse_hub_card_id` 边界严密。 |
+| **M1：外置 `people/` 与 `user/digest/`** | `tests/test_v17_people_and_digest.py`、`tests/test_guards_and_writer.py` | 不可变 `p_xxxx`/`d_xxxx` 主键、别名/消歧加权检索与 `status:inactive` 找回、隔离感知动态反链零跨空间泄露、`SECRET_DETECTED` 写前拦截、被删人脉不阻塞旧事卡正文编辑。 |
+| **M1：MCP `mode="hub"` 与路径锁定** | `tests/test_v17_hub_server.py` | 严格 3 工具 + 8 键契约；无工作区纯聊天启动、空库 `bindings=[]` 容忍、复合 ID `space/m_xxxx`（含 `p_`/`d_` 开头空间名）、共享 `space_id` 路径锁定防 `people_access` 越权提权、单坏卡容错。 |
+| **M1：`memdock hub` CLI、Hook 与 `verify`** | `tests/test_v17_hub_cli_and_hooks.py`、`tests/test_bundled_sync.py` | 独立 Hub / `--attach` / `--global-snippet` 三态闭环；`config.toml` 无损透传与失败回滚；`mem_write_gate.py` 省略 `layer` 仍触发 `"force_ask"`，与模板字节一致。 |
+| **M1：离线 `overview` / `dream-audit` / `admin`** | `tests/test_v17_overview_dream_and_admin.py` | `overview --write-catalog` 脱敏且拒绝 symlink 覆盖；`dream-audit` 全程只读检出 6 类事项；`doctor`/`trash restore`/`backups restore --target-kind` 全对齐。 |
+| **M2：多源导入、`--link-people` 与增量同步** | `tests/test_v17_importers.py`、`tests/test_cli_and_import.py`、`tests/test_migrate_and_benchmark.py` | 5 种新格式 + UTF-8-SIG/GB18030 CSV + 多行 PEM 密钥拦截 + 跨层原地 `--update-existing` 写前备份与原子回滚 + 同名歧义报告；`stage_legacy_memory()` 零破坏兼容。 |

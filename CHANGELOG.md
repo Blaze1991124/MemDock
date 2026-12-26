@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+### Added
+- **Personal Hub Mode (`mode="hub"`) & unified `SessionCapabilities`** (`capabilities.py`, `server.py`, `bind.py`, `adapters.py`, `cli.py`):
+  - Cross-space read-only overview over authorized spaces (`--allowed-spaces "*"` or explicit allowlist, `--exclude-spaces`, `--hub-read-only`) with composite logical IDs (`<space_id>/<card_id>`) and `space:` query filters while keeping strictly 3 MCP tools and the 8-key `IndexEntry` schema.
+  - Three deployment modes via `memdock hub`: dedicated hub workspace (with `templates/hub-plugin/`), `--attach` (strictly read-only attached hub inside existing project configs, including single-plugin Antigravity hook alignment), and `--global-snippet` (read-only by default for non-project pure chat without mutating user global config files).
+- **External People Relationship Store (`people.py`)**:
+  - Always-external `<MEMORY_HOME>/people/p_<8hex>.md` store with immutable IDs, weighted search across `name`, `aliases` (nicknames & transcription homophones), `disambiguation`, `org`, `role`, and `status:inactive` lookup, fail-closed `SECRET_DETECTED` scanning, `<private>` redaction, and `private/locks/people.lock`.
+  - Isolation-aware dynamic backlinks (`related_cards`, `related_cards_total`) strictly scoped to current session `allowed_spaces` (zero cross-space leakage in `normal` mode), plus incremental `people` reference validation on business cards (`writer.py`) and per-workspace `people_access` (`none` | `read_only` | `read_write`).
+- **Global Digest Store (`digest.py`) & Offline Dream Audit (`overview.py`)**:
+  - Always-external `<MEMORY_HOME>/user/digest/d_<8hex>.md` (`active` overwrite / `periodic` archive) surfaced alongside `user_profile` on empty `hub` `mem_index()` calls.
+  - Offline CLI `memdock overview` (with `--write-catalog` generating redacted `<MEMORY_HOME>/user/catalog.md`) and strictly read-only `memdock dream-audit` (recent changes, overdue `review_due`, stale active L0, unverified people, fence-aware broken links, duplicate titles).
+- **Multi-Source & Incremental Importers (`importers.py`, `migrate.py`, `cli.py`)**:
+  - New `--from` formats: `notion` (32-hex ID stripping), `json`/`jsonl`, `memory-file` (fence-safe heading splitter with `--split-level`), `people-markdown` (template/index skipping), and `people-csv` (`utf-8-sig` → `utf-8` → `gb18030` auto-decoding, unknown columns preserved in body, multiline PEM secret detection).
+  - Source-fingerprint idempotent sync (`imported_from`, `imported_source_hash` protected in `FORBIDDEN_SYSTEM_FIELDS`), cross-layer in-place `--update-existing` with pre-update backups and full atomic rollback, and fence-safe `--link-people` unique attachment with homonym reporting (`ambiguous_people_links`).
+- **Admin Recovery & Security Hardening (`admin.py`, `bundled/mem_write_gate.py`)**:
+  - `doctor` health checks for `people/` and `user/digest/` counts and duplicate IDs; `.meta.json` `entity_kind` trash restore and `backups restore --target-kind {space,people,digest}`.
+  - Workspace-path pinning in `normal` mode preventing shared-space `people_access` privilege escalation; `mem_write_gate.py` extended with `--mode hub`, `--allow-read-only-server`, and `"force_ask"` enforcement on global entity writes even when `layer` is omitted.
+  - Agent-assisted unstructured history migration guide in `docs/MANUAL.md` and `docs/INSTALL_FOR_AGENTS.md`.
+
+### Changed
+- `_render_config_toml()` in `bind.py` now preserves `[people]`, `[digest]`, `people_access`, and `hub_*` fields losslessly across `init`/`bind` updates and places root `bindings = []` cleanly before section tables.
+- Reserved `space_id` validation on new bindings now blocks `people`, `digest`, and `profile` (alongside `private`), with `_derive_space_id()` auto-avoiding reserved folder names while keeping legacy configs backward compatible.
+
 ## [0.3.2] - 2026-12-23
 
 ### Added

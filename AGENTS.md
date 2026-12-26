@@ -4,19 +4,19 @@ For repository developers and coding agents modifying MemDock source code. For e
 
 ## Architecture & Security Invariants
 
-Core package lives under `src/memdock/` (version `0.3.2` in `pyproject.toml`):
+Core package lives under `src/memdock/` (version `0.4.0` in `pyproject.toml`):
 
-- **MCP & retrieval**: `server.py` (stdio MCP server, `ToolAnnotations`, handshake `instructions`), `index.py` (`mtime`-cached search & snippet redaction), `cards.py` (`L0`/`L1`/`L2` parsing, line ranges, `<private>` blocks, `same_space_refs`), `frontmatter.py`.
-- **Write safety & guards**: `writer.py` (`FileLock`, `FROZEN` sentinel, atomic writes, pre-write backups, recoverable trash, cross-device safe move), `secret_scan.py` (pure-stdlib pre-write credential scanner), `guards.py`, `security.py`, `errors.py`.
-- **Config & multi-client binding**: `config.py` (`config.toml`, canonical path/overlap checks), `presets.py`, `adapters.py` (`antigravity`, `codex`, `claude-code`, `cursor`, `claude-desktop`, `generic`, incremental `.git/info/exclude`), `bind.py`, `bundled/`.
-- **CLI, migration & ops**: `cli.py` (unified `memdock` entrypoint), `admin.py` (`doctor`, `trash`, `backups`, `unlock`, `unfreeze`), `migrate.py` (`legacy`/`markdown`/`obsidian` import), `profile.py`, `benchmark.py`.
+- **MCP & retrieval**: `server.py` (stdio MCP server, `normal` / `hub` / `profile_curation` modes, `ToolAnnotations`, handshake `instructions`), `index.py` (`mtime`-cached search, tolerant cross-space scan & snippet redaction), `cards.py` (`L0`/`L1`/`L2` parsing, line ranges, `<private>` blocks, `same_space_refs`, `extract_people_refs`), `frontmatter.py`, `capabilities.py` (`SessionCapabilities`, composite `<space_id>/<card_id>` parser).
+- **Global entities & write safety**: `people.py` (external `<MEMORY_HOME>/people/` contacts with alias/disambiguation search & isolation-aware dynamic backlinks), `digest.py` (external `<MEMORY_HOME>/user/digest/` global summaries), `writer.py` (`FileLock`, `FROZEN` sentinel, atomic writes, pre-write backups, recoverable trash, cross-device safe move), `secret_scan.py` (pure-stdlib pre-write credential scanner), `guards.py`, `security.py`, `errors.py`.
+- **Config & multi-client binding**: `config.py` (`config.toml`, `[people]`/`[digest]`, `people_access`, `hub_clients*`, canonical path/overlap checks), `presets.py`, `adapters.py` (`antigravity`, `codex`, `claude-code`, `cursor`, `claude-desktop`, `generic`, attached read-only Hub, incremental `.git/info/exclude`), `bind.py`, `bundled/`.
+- **CLI, migration & ops**: `cli.py` (unified `memdock` entrypoint including `hub`, `overview`, `dream-audit`, `import`), `overview.py` (offline `overview`, `catalog.md` & read-only `dream-audit`), `admin.py` (`doctor`, `trash`, `backups`, `unlock`, `unfreeze` across spaces/people/digest), `migrate.py` & `importers.py` (`legacy`/`markdown`/`obsidian`/`notion`/`json`/`memory-file`/`people-markdown`/`people-csv` + `--link-people` + incremental sync), `profile.py`, `benchmark.py`.
 
 Hard invariants — never violate these:
 
 - Expose **exactly 3 MCP tools**: `mem_index`, `mem_read`, `mem_write`. Never expose offline ops (`admin.py`) as MCP tools.
 - Keep `mem_index` entries strictly limited to their existing 8-key schema (`id`, `layer`, `title`, `status_summary`, `business_fact_as_of`, `updated`, `version`, `snippet`).
 - Support both storage modes: `external` (`<MEMORY_HOME>/spaces/<space_id>/`) and `in_repo` (`<workspace>/<memory_subdir>/`, default `.memdock`).
-- **`private/{locks,backups,trash}` and `user/profile.md` must always remain external** under `<MEMORY_HOME>` (default `~/.memdock`), even in `in_repo` mode.
+- **`private/{locks,backups,trash}`, `people/`, and `user/{profile.md,digest/,catalog.md}` must always remain external** under `<MEMORY_HOME>` (default `~/.memdock`), even in `in_repo` mode.
 - Keep write-path credential scanning fail-closed (`SECRET_DETECTED`) with zero matched secret echo, including inside code blocks and `<private>` blocks.
 - Preserve `visibility: private` defaults and paragraph-level `<private>...</private>` anti-leak notices and snippet redaction.
 - Never modify a user's `.gitignore` or global client configs; manage repo-local ignores only via `.git/info/exclude` inside the `# >>> memdock managed >>>` block.
