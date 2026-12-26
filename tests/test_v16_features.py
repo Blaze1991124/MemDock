@@ -83,8 +83,8 @@ async def _in_process_session(
 
 
 def test_version_matches_package_metadata() -> None:
-    assert __version__ == "0.4.0"
-    assert _SERVER_VERSION == "0.4.0"
+    assert __version__ == "0.4.1"
+    assert _SERVER_VERSION == "0.4.1"
 
 
 # ---------------------------------------------------------------------------

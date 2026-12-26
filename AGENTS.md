@@ -4,7 +4,7 @@ For repository developers and coding agents modifying MemDock source code. For e
 
 ## Architecture & Security Invariants
 
-Core package lives under `src/memdock/` (version `0.4.0` in `pyproject.toml`):
+Core package lives under `src/memdock/` (version `0.4.1` in `pyproject.toml`):
 
 - **MCP & retrieval**: `server.py` (stdio MCP server, `normal` / `hub` / `profile_curation` modes, `ToolAnnotations`, handshake `instructions`), `index.py` (`mtime`-cached search, tolerant cross-space scan & snippet redaction), `cards.py` (`L0`/`L1`/`L2` parsing, line ranges, `<private>` blocks, `same_space_refs`, `extract_people_refs`), `frontmatter.py`, `capabilities.py` (`SessionCapabilities`, composite `<space_id>/<card_id>` parser).
 - **Global entities & write safety**: `people.py` (external `<MEMORY_HOME>/people/` contacts with alias/disambiguation search & isolation-aware dynamic backlinks), `digest.py` (external `<MEMORY_HOME>/user/digest/` global summaries), `writer.py` (`FileLock`, `FROZEN` sentinel, atomic writes, pre-write backups, recoverable trash, cross-device safe move), `secret_scan.py` (pure-stdlib pre-write credential scanner), `guards.py`, `security.py`, `errors.py`.

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-26
+
+### Fixed
+- **`memdock curate` read-only double-gate warning** (`bind.py`): When running `memdock curate --read-only false` while top-level `read_only = true` or `[profile].read_only = true` in `config.toml`, emit explicit `[WARN]` / `NEXT:` guidance and structured JSON fields (`profile_writable`, `profile_read_only_warning`, `warnings`, `next_steps`) without mutating `config.toml`; also warn when `--write-policy != "ask_all"` because `profile_curation` hooks always enforce `force_ask`, and align the Chinese curation rules header to `MemDock`.
+- **Pipe delimiter splitting for imported people aliases and tags** (`importers.py`): Extend `_PEOPLE_ALIAS_SPLIT_RE` to include half-width `|` and full-width `｜` so `people-csv` and `people-markdown` split multi-value `aliases` and `tags` consistently for downstream `--link-people` resolution.
+- **People verification status alignment** (`importers.py`, `people.py`, `adapters.py`, `server.py`, `templates/hub-plugin/rules/AGENTS.md`, `docs/MANUAL.md`):
+  - Default imported `status` to `"verified"` when `status` is absent/blank and `identity_verified_as_of` is a standalone valid ISO date, while preserving explicit raw status values (including `待确认`/`待核验`/`unverified`/`inactive`) and keeping free-text extracted dates `"unverified"` with a `[WARN]`.
+  - Keep `PeopleStore.write_person()` explicit (no silent status mutation outside host approval) and attach a `hint` when `identity_verified_as_of` is set without `status` on an `"unverified"` card.
+  - Update EN/ZH Hub rules, the `hub-plugin` template, and the `hub` `mem_write` schema description to instruct setting `status='verified'` alongside `identity_verified_as_of`.
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

@@ -128,3 +128,12 @@
 | **M1：`memdock hub` CLI、Hook 与 `verify`** | `tests/test_v17_hub_cli_and_hooks.py`、`tests/test_bundled_sync.py` | 独立 Hub / `--attach` / `--global-snippet` 三态闭环；`config.toml` 无损透传与失败回滚；`mem_write_gate.py` 省略 `layer` 仍触发 `"force_ask"`，与模板字节一致。 |
 | **M1：离线 `overview` / `dream-audit` / `admin`** | `tests/test_v17_overview_dream_and_admin.py` | `overview --write-catalog` 脱敏且拒绝 symlink 覆盖；`dream-audit` 全程只读检出 6 类事项；`doctor`/`trash restore`/`backups restore --target-kind` 全对齐。 |
 | **M2：多源导入、`--link-people` 与增量同步** | `tests/test_v17_importers.py`、`tests/test_cli_and_import.py`、`tests/test_migrate_and_benchmark.py` | 5 种新格式 + UTF-8-SIG/GB18030 CSV + 多行 PEM 密钥拦截 + 跨层原地 `--update-existing` 写前备份与原子回滚 + 同名歧义报告；`stage_legacy_memory()` 零破坏兼容。 |
+
+---
+
+## 8. `0.4.1` 补丁修复验收记录
+
+- **日期**：2026-12-26
+- **版本**：`0.4.1`（基于 `0.4.0` / `b8ce354` 增量修复；运行期依赖保持仅 `mcp>=2.4.0,<3`）
+- **修复内容**：`memdock curate` 只读双闸告警与 `force_ask` 提示（不改 `config.toml`、保留 `memory-hub-curation` 兼容性）、`people-csv`/`people-markdown` `|`/`｜` 多值拆分与 `--link-people` 命中、人物核验 `identity_verified_as_of` 与 `status` 对齐（导入器保守推导 + 保留占位符与自由文本告警 + `PeopleStore` 显式 `hint` + EN/ZH 规则/模板/Schema 同步）。
+- **验证结论**：全量 `pytest` **243 passed in 47.25s**（`b8ce354` 回归）；`uv tool install --force --no-cache` 实装端到端冒烟通过（`verify` `[ALIGNED] checked=1 issues=0`、`doctor` `[HEALTHY]`、`overview`/`dream-audit` 口径一致、154 卡 `bench` 冷启动 `33.085 ms` / 查询 P50 `1.645 ms` / P95 `1.727 ms` / `consistent_results=true`）。
